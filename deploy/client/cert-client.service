@@ -1,0 +1,15 @@
+[Unit]
+Description=Fetch authorized TLS certificates
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cert-client sync -config /etc/cert-client/config.json
+StateDirectory=cert-client
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true

@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"certpanel/internal/admin"
+	"certpanel/internal/client"
+	"certpanel/internal/store"
+	"certpanel/internal/testcerts"
+)
+
+// Serve verified HTTPS over net.Pipe so this test also runs on hosts that
+// disallow binding TCP ports. The test CA is trusted only by this transport.
+type pipeListener struct {
+	conns chan net.Conn
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (p *pipeListener) Addr() net.Addr {
+	return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 443}
+}
+func (p *pipeListener) Close() error {
+	p.once.Do(func() { close(p.done) })
+	return nil
+}
+func (p *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-p.conns:
+		return c, nil
+	case <-p.done:
+		return nil, net.ErrClosed
+	}
+}
+func (p *pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case p.conns <- server:
+		return client, nil
+	case <-ctx.Done():
+		client.Close()
+		server.Close()
+		return nil, ctx.Err()
+	}
+}
+
+type browser struct {
+	http *http.Client
+	base string
+}
+
+func (b browser) page(t *testing.T, path string, form url.Values) string {
+	t.Helper()
+	var resp *http.Response
+	var err error
+	if form == nil {
+		resp, err = b.http.Get(b.base + path)
+	} else {
+		resp, err = b.http.PostForm(b.base+path, form)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("%s returned %d", path, resp.StatusCode)
+	}
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func formValue(t *testing.T, html, pattern string) string {
+	t.Helper()
+	matches := regexp.MustCompile(pattern).FindStringSubmatch(html)
+	if len(matches) != 2 {
+		t.Fatalf("form does not contain %s", pattern)
+	}
+	return matches[1]
+}
+
+// Substitute only the CA/worker result, using the same encrypted representation
+// read by the production API. The worker has separate DNS-01 and retry tests.
+func publishTestVersion(t *testing.T, s *store.Store, b store.Bundle) {
+	t.Helper()
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, err := s.Seal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.DB.Exec("UPDATE domains SET version=?, not_after=?, bundle=? WHERE id=? AND name=?", b.Version, b.ExpiresAt.Unix(), ciphertext, b.ID, b.Domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := res.RowsAffected()
+	if err != nil || count != 1 {
+		t.Fatal("test publication did not find a matching domain")
+	}
+}
+
+func TestAdminToClientCertificateLifecycle(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.New(filepath.Join(dir, "panel.db"), bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	key := strings.Repeat("k", 64)
+	adminUI, err := admin.New(s, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := &pipeListener{conns: make(chan net.Conn), done: make(chan struct{})}
+	ts := &httptest.Server{Listener: listener, Config: &http.Server{Handler: router(s, adminUI)}}
+	ts.StartTLS()
+	defer ts.Close()
+	tr := ts.Client().Transport.(*http.Transport)
+	tr.DialContext = listener.dial
+	previous := http.DefaultTransport
+	http.DefaultTransport = tr
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := browser{&http.Client{Transport: tr, Jar: jar}, ts.URL}
+
+	const csrfField = `name="csrf" value="([0-9a-f]{64})"`
+	loginCSRF := formValue(t, b.page(t, "/login", nil), csrfField)
+	mainPage := b.page(t, "/login", url.Values{"csrf": {loginCSRF}, "key": {key}})
+	csrf := formValue(t, mainPage, csrfField)
+	save := func(path string, f url.Values) string {
+		t.Helper()
+		f.Set("csrf", csrf)
+		return b.page(t, path, f)
+	}
+	save("/credentials/save", url.Values{"name": {"Scoped credential"}, "provider": {"cloudflare"}, "token": {"test-dns-token"}})
+	var credID, domainID, clientID int64
+	if err = s.DB.QueryRow("SELECT id FROM credentials WHERE name='Scoped credential'").Scan(&credID); err != nil {
+		t.Fatal(err)
+	}
+	save("/domains/save", url.Values{"name": {"*.example.test"}, "credential_id": {strconv.FormatInt(credID, 10)}, "auto": {"on"}})
+	if err = s.DB.QueryRow("SELECT d.id FROM domains d JOIN jobs j ON d.id=j.domain_id WHERE d.name='example.test'").Scan(&domainID); err != nil {
+		t.Fatal(err)
+	}
+	allowed := strconv.FormatInt(domainID, 10)
+	const issuedKey = `id="issued-key">([0-9a-f]{64})<`
+	token := formValue(t, save("/clients/save", url.Values{"name": {"host-a"}, "domain_id": {allowed}}), issuedKey)
+	if strings.Contains(b.page(t, "/clients", nil), token) {
+		t.Fatal("client token remained visible")
+	}
+	if err = s.DB.QueryRow("SELECT id FROM clients WHERE name='host-a'").Scan(&clientID); err != nil {
+		t.Fatal(err)
+	}
+	other := formValue(t, save("/clients/save", url.Values{"name": {"host-b"}}), issuedKey)
+	path := "/api/v1/certificates/" + allowed + "/bundle"
+	assertHTTP := func(key, path string, code int) {
+		t.Helper()
+		r, err := http.NewRequest(http.MethodGet, b.base+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Authorization", "Bearer "+key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != code {
+			t.Fatalf("GET %s: got %d, want %d", path, resp.StatusCode, code)
+		}
+	}
+	tokenPath := filepath.Join(dir, "token")
+	configPath := filepath.Join(dir, "client.json")
+	out := filepath.Join(dir, "certs")
+	reloads := filepath.Join(dir, "reload-count")
+	cfg, err := json.Marshal(map[string]any{"server_url": b.base, "token_file": tokenPath, "output_dir": out, "reload_command": []string{"/bin/sh", "-c", `echo reload >> "$1"`, "reload", reloads}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(tokenPath, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(configPath, cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for version := 1; version <= 2; version++ {
+		bundle := testcerts.Bundle(t, domainID, "example.test", int64(version))
+		publishTestVersion(t, s, bundle)
+		if err := client.Sync(context.Background(), configPath); err != nil {
+			t.Fatal(err)
+		}
+		privateKey, err := os.ReadFile(filepath.Join(out, "example.test", "current", "privkey.pem"))
+		if err != nil || string(privateKey) != bundle.Privkey {
+			t.Fatal("client key does not match published version")
+		}
+		count, err := os.ReadFile(reloads)
+		if err != nil || strings.Count(string(count), "reload\n") != version {
+			t.Fatal("local reload did not run once per update")
+		}
+	}
+	assertHTTP(other, path, 404)
+	clientIDString := strconv.FormatInt(clientID, 10)
+	save("/clients/save", url.Values{"name": {"host-a"}, "id": {clientIDString}})
+	assertHTTP(token, path, 404)
+	save("/clients/save", url.Values{"name": {"host-a"}, "id": {clientIDString}, "domain_id": {allowed}})
+	assertHTTP(token, path, 200)
+	save("/clients/revoke", url.Values{"id": {clientIDString}})
+	assertHTTP(token, path, 401)
+	newKey := formValue(t, save("/clients/reset", url.Values{"id": {clientIDString}, "months": {"6"}}), issuedKey)
+	assertHTTP(newKey, path, 200)
+	assertHTTP(token, path, 401)
+	if _, err = s.DB.Exec("UPDATE clients SET expires_at=unixepoch()-1 WHERE id=?", clientID); err != nil {
+		t.Fatal(err)
+	}
+	assertHTTP(newKey, path, 401)
+	assertHTTP(newKey, "/api/v1/certificates", 401)
+}

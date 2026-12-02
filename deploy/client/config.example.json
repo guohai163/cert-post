@@ -1,0 +1,6 @@
+{
+  "server_url": "https://certs.example.com",
+  "token_file": "/etc/cert-client/token",
+  "output_dir": "/var/lib/cert-client",
+  "reload_command": ["/usr/bin/systemctl", "reload", "nginx"]
+}

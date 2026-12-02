@@ -1,0 +1,283 @@
+{{define "head"}}<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{.Title}} · 证驿 CertPost</title>
+    <link rel="icon" type="image/svg+xml" sizes="any" href="/certpost-icon.svg">
+    <link rel="stylesheet" href="/panel.css">
+    <script src="/panel.js" defer></script></head>{{end}}
+{{define "brand"}}
+<div class="brand">
+  <img class="brand-mark" src="/certpost-icon.svg" width="38" height="38" alt="">
+  <strong>证驿 <span lang="en">CertPost</span></strong>
+</div>{{end}}
+{{define "csrf"}}
+<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{define "login"}}{{template "head" .}}
+<body class="auth">
+  <main class="login-card">
+    {{template "brand"}}
+    <div class="login-intro">
+      <h1>管理员登录</h1>
+      <p>使用部署时配置的管理密钥进入控制台。</p>
+    </div>
+    {{if .Error}}
+    <p class="alert" role="alert">{{.Error}}</p>{{end}}
+    <form method="post" action="/login">
+      {{template "csrf" .}}
+      <label>管理密钥<input type="password" name="key" autocomplete="current-password" required autofocus></label>
+      <button class="primary wide">登录控制台 <span aria-hidden="true">→</span></button>
+    </form>
+  </main>
+</body>
+</html>{{end}}
+{{define "error"}}{{template "head" .}}
+<body class="auth">
+  <main class="login-card">
+    {{template "brand"}}
+    <h1>操作未完成</h1>
+    <p class="alert" role="alert">{{.Error}}</p><a class="button" href="/{{.Section}}">返回列表</a>
+  </main>
+</body>
+</html>{{end}}
+{{define "panel"}}{{template "head" .}}
+<body class="dashboard"><a class="skip" href="#main">跳转到内容</a>
+  <aside>
+    {{template "brand"}}
+    <nav aria-label="管理导航">
+      <a href="/domains" {{if eq .Section "domains"}}aria-current="page"{{end}}><span class="icon domain-icon" aria-hidden="true"></span>域名与证书</a>
+      <a href="/credentials" {{if eq .Section "credentials"}}aria-current="page"{{end}}><span class="icon key-icon" aria-hidden="true"></span>DNS 凭据</a>
+      <a href="/clients" {{if eq .Section "clients"}}aria-current="page"{{end}}><span class="icon terminal-icon" aria-hidden="true"></span>客户机</a>
+    </nav>
+    <div class="account"><span class="avatar" aria-hidden="true">管</span><strong>管理员</strong>
+      <form method="post" action="/logout">
+        {{template "csrf" .}}
+        <button class="text">退出</button>
+      </form>
+    </div>
+  </aside>
+  <main id="main">
+    <div class="crumb">控制台 <span>/</span> {{.Title}}</div>
+    <header>
+      <h1>{{.Title}}</h1>
+      {{if or .Editing .Creating}}<a class="button" href="/{{.Section}}">返回列表</a>{{else}}<a class="button primary" href="/{{.Section}}?new=1"><b aria-hidden="true">＋</b> {{if eq .Section "domains"}}添加域名{{else if eq .Section "credentials"}}添加凭据{{else}}创建客户机{{end}}</a>{{end}}</header>
+    {{if .Notice}}
+    <p class="notice" role="status">{{.Notice}}</p>{{end}}
+    {{if .Token}}
+    <section class="reveal">
+      <h2>保存 {{.TokenOwner}} 的客户机密钥</h2>
+      <p>此密钥仅展示一次，请保存至客户机的密钥文件。</p><code id="issued-key">{{.Token}}</code>
+    </section>{{end}}
+    {{if or .Creating .Editing}}
+    <section class="editor">{{if eq .Section "domains"}}{{template "domainForm" .}}{{else if eq .Section "credentials"}}{{template "credentialForm" .}}{{else}}{{template "clientForm" .}}{{end}}
+    </section>
+    {{else if eq .Section "domains"}}{{template "domains" .}}{{else if eq .Section "credentials"}}{{template "credentials" .}}{{else}}{{template "clients" .}}{{end}}
+  </main>
+</body>
+</html>{{end}}
+
+{{define "domains"}}
+<section class="metrics" aria-label="证书统计">
+  <div><span>托管域名</span><strong>{{len .Domains}}</strong>
+  </div>
+  <div><span><i class="dot green"></i>有效证书</span><strong>{{.Valid}}</strong>
+  </div>
+  <div><span><i class="dot amber"></i>签发队列</span><strong>{{.Pending}}</strong>
+  </div>
+</section>
+{{if .Domains}}
+<div class="table-wrap">
+  <table>
+    <caption>证书列表</caption>
+    <thead>
+      <tr>
+        <th>域名与覆盖范围</th>
+        <th>证书状态</th>
+        <th>续签计划</th>
+        <th>最近签发</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Domains}}
+      <tr>
+        <td><strong class="mono">{{.Name}}</strong><small class="mono">*.{{.Name}}</small><small>{{.Credential}}</small></td>
+        <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{.Status}}</span>{{if .NotAfter}}<small>到期 {{date .NotAfter}}</small>{{end}}</td>
+        <td>{{if .Auto}}自动续签<small>{{if .RenewAt}}{{date .RenewAt}}{{else}}等待首次签发{{end}}</small>{{else}}手动签发{{end}}</td>
+        <td class="result">{{if eq .Job "running"}}签发中{{else if .Job}}已排队<small>{{date .RunAt}}</small>{{end}}{{if .Last}}<small>{{.Last}}</small>{{else if not .Job}}—{{end}}</td>
+        <td>
+        <div class="actions"><a href="/domains?edit={{.ID}}">管理</a>
+          <form action="/domains/issue" method="post">
+            {{template "csrf" $}}
+            <input type="hidden" name="id" value="{{.ID}}">
+            <button class="text">签发</button>
+          </form>
+        </div></td>
+      </tr>{{end}}
+    </tbody>
+  </table>
+</div>{{else}}
+<div class="empty"><span class="empty-icon domain-icon" aria-hidden="true"></span>
+  <h2>暂无托管域名</h2>{{if .Credentials}}
+  <p>添加域名并选择 DNS 凭据，即可申请根域名和泛域名证书。</p><a href="/domains?new=1">添加第一个域名 →</a>{{else}}
+  <p>先添加 DNS 凭据，再绑定要签发证书的域名。</p><a href="/credentials?new=1">配置 DNS 凭据 →</a>{{end}}</div>{{end}}{{end}}
+
+{{define "credentials"}}{{if .Credentials}}
+<div class="table-wrap">
+  <table>
+    <caption>已保存的 DNS 凭据</caption>
+    <thead>
+      <tr>
+        <th>凭据名称</th>
+        <th>服务商</th>
+        <th>绑定域名</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>{{range .Credentials}}
+      <tr>
+        <td><strong>{{.Name}}</strong></td>
+        <td>{{if eq .Provider "cloudflare"}}Cloudflare{{else}}阿里云 DNS{{end}}</td>
+        <td>{{.Uses}}</td>
+        <td><a href="/credentials?edit={{.ID}}">管理</a></td>
+      </tr>{{end}}
+    </tbody>
+  </table>
+</div>{{else}}
+<div class="empty"><span class="empty-icon key-icon" aria-hidden="true"></span>
+  <h2>暂无 DNS 凭据</h2>
+  <p>添加服务商凭据，用于在域名验证期间管理 TXT 记录。</p><a href="/credentials?new=1">添加第一份凭据 →</a>
+</div>{{end}}{{end}}
+
+{{define "clients"}}{{if .Clients}}
+<div class="table-wrap">
+  <table>
+    <caption>客户机授权</caption>
+    <thead>
+      <tr>
+        <th>客户机</th>
+        <th>可拉取的证书</th>
+        <th>密钥状态</th>
+        <th>到期时间</th>
+        <th>操作</th>
+      </tr>
+    </thead>
+    <tbody>{{range .Clients}}
+      <tr>
+        <td><strong>{{.Name}}</strong></td>
+        <td class="mono">{{if .DomainList}}{{.DomainList}}{{else}}尚未授权{{end}}</td>
+        <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{.Status}}</span></td>
+        <td>{{date .Expires}}</td>
+        <td><a href="/clients?edit={{.ID}}">管理</a></td>
+      </tr>{{end}}
+    </tbody>
+  </table>
+</div>{{else}}
+<div class="empty"><span class="empty-icon terminal-icon" aria-hidden="true"></span>
+  <h2>暂无客户机</h2>
+  <p>为部署证书的主机分配密钥，并选择它可以拉取的域名。</p><a href="/clients?new=1">创建第一台客户机 →</a>
+</div>{{end}}{{end}}
+
+{{define "domainForm"}}
+<h2>{{if .Editing}}管理 {{.Domain.Name}}{{else}}添加域名{{end}}</h2>{{if .Credentials}}
+<form action="/domains/save" method="post">
+  {{template "csrf" .}}{{if .Editing}}
+  <input type="hidden" name="id" value="{{.Domain.ID}}">{{else}}
+  <label>域名<input name="name" placeholder="example.com" required autocapitalize="none" spellcheck="false"></label>{{end}}
+  <p class="hint">每张证书同时覆盖此域名及其一级通配符。</p>
+  <label>DNS 凭据<select name="credential_id" required>
+    <option value="">选择已保存的凭据</option>{{range .Credentials}}
+    <option value="{{.ID}}" {{if eq .ID $.Domain.CredentialID}}selected{{end}}>{{.Name}} · {{if eq .Provider "cloudflare"}}Cloudflare{{else}}阿里云 DNS{{end}}</option>{{end}}</select></label>
+  <label class="check">
+  <input type="checkbox" name="auto" {{if or .Domain.Auto .Creating}}checked{{end}}>自动签发并提前续签</label>
+  <div class="form-actions">
+    <button class="primary">保存域名</button><a href="/domains">取消</a>
+  </div>
+</form>
+{{else}}
+<p>需要先保存该域名所属服务商的 DNS 凭据。</p><a href="/credentials?new=1">配置 DNS 凭据 →</a>{{end}}
+{{if .Editing}}
+<form class="danger-zone" method="post" action="/domains/delete" data-confirm="删除域名及其已发布证书，并移除相关授权？">
+  {{template "csrf" .}}
+  <input type="hidden" name="id" value="{{.Domain.ID}}">
+  <button class="danger">删除域名</button>
+</form>{{end}}{{end}}
+
+{{define "credentialForm"}}
+<h2>{{if .Editing}}管理 DNS 凭据{{else}}添加 DNS 凭据{{end}}</h2>
+<form action="/credentials/save" method="post">
+  {{template "csrf" .}}
+  {{if .Editing}}
+  <input type="hidden" name="id" value="{{.Credential.ID}}">{{end}}
+  <label>凭据名称<input name="name" maxlength="100" value="{{.Credential.Name}}" required placeholder="例如，生产域名"></label>
+  <label>DNS 服务商<select name="provider" id="provider" {{if .Editing}}disabled{{end}}>
+    <option value="cloudflare">Cloudflare</option>
+    <option value="alidns" {{if eq .Credential.Provider "alidns"}}selected{{end}}>阿里云 DNS</option></select></label>
+  {{if .Editing}}
+  <input type="hidden" name="provider" value="{{.Credential.Provider}}">
+  <p class="hint">保留密钥字段为空可仅更新凭据名称。</p>{{end}}
+  <div data-provider="cloudflare">
+    <label>Cloudflare API Token<input type="password" name="token" autocomplete="new-password" spellcheck="false"></label>
+    <p class="hint">Token 需具有目标域的 Zone Read 和 DNS Edit 权限。</p>
+  </div>
+  <div data-provider="alidns">
+    <label>AccessKey ID<input name="access_key_id" autocomplete="off" spellcheck="false"></label>
+    <label>AccessKey Secret<input type="password" name="access_key_secret" autocomplete="new-password"></label>
+  </div>
+  <div class="form-actions">
+    <button class="primary">保存凭据</button><a href="/credentials">取消</a>
+  </div>
+</form>{{if .Editing}}
+<form class="danger-zone" method="post" action="/credentials/delete" data-confirm="删除这份 DNS 凭据？">
+  {{template "csrf" .}}
+  <input type="hidden" name="id" value="{{.Credential.ID}}">
+  <button class="danger">删除凭据</button>
+</form>{{end}}{{end}}
+
+{{define "months"}}
+<label>密钥有效期<select name="months">
+  <option value="3">3 个月</option>
+  <option value="6">6 个月</option>
+  <option value="9">9 个月</option>
+  <option value="12">12 个月</option></select></label>{{end}}
+{{define "clientForm"}}
+<h2>{{if .Editing}}管理客户机{{else}}创建客户机{{end}}</h2>
+<form method="post" action="/clients/save">
+  {{template "csrf" .}}{{if .Editing}}
+  <input type="hidden" name="id" value="{{.Client.ID}}">{{end}}
+  <label>客户机名称<input name="name" maxlength="100" placeholder="例如，web-01" value="{{.Client.Name}}" required></label>
+  {{if not .Editing}}{{template "months"}}{{end}}
+  <fieldset>
+    <legend>允许拉取的证书</legend>{{range .Domains}}
+    <label class="check">
+    <input type="checkbox" name="domain_id" value="{{.ID}}" {{if index $.Selected .ID}}checked{{end}}>{{.Name}} / *.{{.Name}}</label>{{else}}
+    <p class="hint">暂无域名。可先创建客户机，添加域名后再授权。</p>{{end}}
+  </fieldset>
+  <div class="form-actions">
+    <button class="primary">{{if .Editing}}保存授权{{else}}创建并生成密钥{{end}}</button><a href="/clients">取消</a>
+  </div>
+</form>
+{{if .Editing}}
+<section class="danger-zone">
+  <h3>客户机密钥</h3>
+  <p>{{.Client.Status}} · 到期 {{date .Client.Expires}}（UTC+8）</p>
+  <form action="/clients/reset" method="post" data-confirm="重发后旧密钥立即失效，继续？">
+    {{template "csrf" .}}
+    <input type="hidden" name="id" value="{{.Client.ID}}">
+    {{template "months"}}
+    <button>重发密钥</button>
+  </form>
+  <div class="actions bottom-actions">{{if not .Client.Revoked}}
+    <form action="/clients/revoke" method="post" data-confirm="立即吊销该客户机的密钥？">
+      {{template "csrf" .}}
+      <input type="hidden" name="id" value="{{.Client.ID}}">
+      <button class="danger">吊销密钥</button>
+    </form>{{end}}
+    <form action="/clients/delete" method="post" data-confirm="删除这台客户机及其全部授权？">
+      {{template "csrf" .}}
+      <input type="hidden" name="id" value="{{.Client.ID}}">
+      <button class="danger">删除客户机</button>
+    </form>
+  </div>
+</section>{{end}}{{end}}

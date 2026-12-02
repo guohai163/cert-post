@@ -1,0 +1,137 @@
+// Package store owns the on-disk format and encryption of the control plane.
+package store
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"errors"
+	"net/url"
+	"os"
+	"path/filepath"
+	"time"
+
+	"certpanel/internal/protocol"
+	_ "github.com/mattn/go-sqlite3"
+)
+
+//go:embed schema.sql
+var schema string
+
+type Certificate = protocol.Certificate
+type Bundle = protocol.Bundle
+
+func NormalizeDomain(s string) (string, error)     { return protocol.NormalizeDomain(s) }
+func ValidateBundle(b Bundle, now time.Time) error { return protocol.ValidateBundle(b, now) }
+
+type DNSSecret struct {
+	Token           string `json:"token,omitempty"`
+	AccessKeyID     string `json:"access_key_id,omitempty"`
+	AccessKeySecret string `json:"access_key_secret,omitempty"`
+}
+
+type Store struct {
+	DB   *sql.DB
+	aead cipher.AEAD
+}
+
+func New(path string, master []byte) (*Store, error) {
+	if len(master) != 32 {
+		return nil, errors.New("数据主密钥必须为 32 字节")
+	}
+	block, err := aes.NewCipher(master)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = file.Close(); err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: path, RawQuery: "_foreign_keys=on&_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL&_txlock=immediate"}
+	db, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(8)
+	s := &Store{DB: db, aead: aead}
+	if err = s.init(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) init() error {
+	tx, err := s.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(schema); err != nil {
+		return err
+	}
+	const marker = "certpanel/master-key/v1"
+	var value []byte
+	err = tx.QueryRow("SELECT value FROM metadata WHERE name='key_check'").Scan(&value)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		value, err = s.Seal([]byte(marker))
+		if err == nil {
+			_, err = tx.Exec("INSERT INTO metadata(name,value) VALUES ('key_check',?)", value)
+		}
+	case err == nil:
+		plain, openErr := s.Open(value)
+		if openErr != nil || !bytes.Equal(plain, []byte(marker)) {
+			return errors.New("数据主密钥与数据库不匹配")
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) Seal(value []byte) ([]byte, error) { return s.aead.Seal(nil, nil, value, nil), nil }
+func (s *Store) Open(value []byte) ([]byte, error) {
+	if len(value) < s.aead.Overhead() {
+		return nil, errors.New("无效的加密数据")
+	}
+	return s.aead.Open(nil, nil, value, nil)
+}
+func NewToken() (string, error) {
+	var b [32]byte
+	_, err := rand.Read(b[:])
+	return hex.EncodeToString(b[:]), err
+}
+func TokenHash(token string) []byte { digest := sha256.Sum256([]byte(token)); return digest[:] }
+
+// Expiry clamps month-end dates to the last day of the destination calendar month.
+func Expiry(now time.Time, months int) (time.Time, error) {
+	if months != 3 && months != 6 && months != 9 && months != 12 {
+		return time.Time{}, errors.New("有效期须选择 3、6、9 或 12 个月")
+	}
+	y, m, d := now.Date()
+	start := time.Date(y, m+time.Month(months), 1, now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), now.Location())
+	last := start.AddDate(0, 1, -1).Day()
+	return start.AddDate(0, 0, min(d, last)-1), nil
+}

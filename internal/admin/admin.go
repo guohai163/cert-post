@@ -1,0 +1,272 @@
+package admin
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"errors"
+	"html/template"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"certpanel/internal/store"
+)
+
+//go:embed templates.html panel.css panel.js certpost-icon.png certpost-icon.svg
+var assets embed.FS
+
+var publicAssetTypes = map[string]string{
+	"/panel.css":         "text/css; charset=utf-8",
+	"/panel.js":          "text/javascript; charset=utf-8",
+	"/certpost-icon.png": "image/png",
+	"/certpost-icon.svg": "image/svg+xml",
+}
+
+const (
+	sessionCookie = "__Host-cert-session"
+	loginCookie   = "__Host-cert-login"
+)
+
+type server struct {
+	store     *store.Store
+	key       [32]byte
+	views     *template.Template
+	trusted   []netip.Prefix
+	mu        sync.Mutex
+	sessions  map[string]session
+	attempts  map[string]attempt
+	nextSweep time.Time
+}
+
+type keyReceipt struct {
+	token   string
+	client  string
+	expires time.Time
+}
+
+type session struct {
+	receipts map[string]keyReceipt
+	csrf     string
+	expires  time.Time
+}
+
+type attempt struct {
+	n     int
+	until time.Time
+}
+
+func New(s *store.Store, adminKey string) (http.Handler, error) {
+	if utf8.RuneCountInString(adminKey) < 64 {
+		return nil, errors.New("管理员密钥至少需要 64 个字符")
+	}
+	views, err := template.New("panel").Funcs(template.FuncMap{"date": formatDate}).ParseFS(assets, "templates.html")
+	if err != nil {
+		return nil, err
+	}
+	a := &server{store: s, key: sha256.Sum256([]byte(adminKey)), views: views, sessions: make(map[string]session), attempts: make(map[string]attempt)}
+	for _, raw := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return nil, errors.New("TRUSTED_PROXY_CIDRS 需要有效 CIDR")
+		}
+		a.trusted = append(a.trusted, p)
+	}
+	return a, nil
+}
+
+var panelTimeZone = time.FixedZone("UTC+8", 8*60*60)
+
+func formatDate(t int64) string {
+	if t == 0 {
+		return "—"
+	}
+	return time.Unix(t, 0).In(panelTimeZone).Format("2006-01-02 15:04")
+}
+
+func cookie(w http.ResponseWriter, name, value string, age int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: age})
+}
+
+func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	path := r.URL.Path
+	if contentType, ok := publicAssetTypes[path]; ok {
+		if r.Method != http.MethodGet {
+			http.Error(w, "不支持此请求方式", 405)
+			return
+		}
+		data, _ := assets.ReadFile(path[1:])
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(data)
+		return
+	}
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "表单无效或过大", 400)
+			return
+		}
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			http.Error(w, "跨站请求被拒绝", 403)
+			return
+		}
+	} else if r.Method != http.MethodGet {
+		http.Error(w, "不支持此请求方式", 405)
+		return
+	}
+	if path == "/login" {
+		s.login(w, r)
+		return
+	}
+	c, err := r.Cookie(sessionCookie)
+	var current session
+	if err == nil {
+		s.mu.Lock()
+		current = s.sessions[c.Value]
+		s.mu.Unlock()
+	}
+	if !current.expires.After(time.Now()) {
+		if r.Method == http.MethodGet {
+			http.Redirect(w, r, "/login", 303)
+		} else {
+			http.Error(w, "请重新登录", 401)
+		}
+		return
+	}
+	if r.Method == http.MethodPost {
+		if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(current.csrf)) != 1 {
+			http.Error(w, "表单校验失败，请刷新后重试", 403)
+			return
+		}
+		if path == "/logout" {
+			s.mu.Lock()
+			delete(s.sessions, c.Value)
+			s.mu.Unlock()
+			cookie(w, sessionCookie, "", -1)
+			http.Redirect(w, r, "/login", 303)
+			return
+		}
+		s.mutate(w, r, current.csrf)
+		return
+	}
+	if path == "/" {
+		http.Redirect(w, r, "/domains", 303)
+		return
+	}
+	s.page(w, r, current.csrf)
+}
+
+func (s *server) ip(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	peer, err := netip.ParseAddr(host)
+	if err != nil {
+		return "unknown"
+	}
+	for _, p := range s.trusted {
+		if p.Contains(peer.Unmap()) {
+			if ip, err := netip.ParseAddr(r.Header.Get("X-Real-IP")); err == nil {
+				return ip.Unmap().String()
+			}
+		}
+	}
+	return peer.Unmap().String()
+}
+
+func (s *server) login(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		csrf, err := store.NewToken()
+		if err != nil {
+			http.Error(w, "无法创建登录表单", 500)
+			return
+		}
+		cookie(w, loginCookie, csrf, 600)
+		s.render(w, 200, "login", view{CSRF: csrf, Title: "管理员登录"})
+		return
+	}
+	c, err := r.Cookie(loginCookie)
+	if err != nil || len(c.Value) != 64 || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostForm.Get("csrf"))) != 1 {
+		http.Error(w, "登录表单已失效，请刷新后重试", 403)
+		return
+	}
+	now := time.Now()
+	ip := s.ip(r)
+	s.mu.Lock()
+	if !now.Before(s.nextSweep) {
+		for k, v := range s.attempts {
+			if !v.until.After(now) {
+				delete(s.attempts, k)
+			}
+		}
+		for k, v := range s.sessions {
+			if !v.expires.After(now) {
+				delete(s.sessions, k)
+			}
+		}
+		s.nextSweep = now.Add(time.Minute)
+	}
+	lim := s.attempts[ip]
+	if !lim.until.After(now) {
+		lim = attempt{until: now.Add(10 * time.Minute)}
+	}
+	if lim.n >= 8 || (lim.n == 0 && len(s.attempts) >= 10000) {
+		s.mu.Unlock()
+		w.Header().Set("Retry-After", "600")
+		s.render(w, 429, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "登录尝试过多，请在十分钟后重试。"})
+		return
+	}
+	input := sha256.Sum256([]byte(r.PostForm.Get("key")))
+	if subtle.ConstantTimeCompare(input[:], s.key[:]) != 1 {
+		lim.n++
+		s.attempts[ip] = lim
+		s.mu.Unlock()
+		s.render(w, 401, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "管理密钥不正确。"})
+		return
+	}
+	delete(s.attempts, ip)
+	// Only a valid administrator can create a session.
+	id, err := store.NewToken()
+	if err != nil {
+		s.mu.Unlock()
+		http.Error(w, "无法创建会话", 500)
+		return
+	}
+	csrf, err := store.NewToken()
+	if err != nil {
+		s.mu.Unlock()
+		http.Error(w, "无法创建会话", 500)
+		return
+	}
+	s.sessions[id] = session{csrf: csrf, expires: now.Add(8 * time.Hour)}
+	s.mu.Unlock()
+	cookie(w, loginCookie, "", -1)
+	cookie(w, sessionCookie, id, 8*60*60)
+	http.Redirect(w, r, "/domains", 303)
+}
+
+func (s *server) render(w http.ResponseWriter, status int, name string, v view) {
+	var b bytes.Buffer
+	if err := s.views.ExecuteTemplate(&b, name, v); err != nil {
+		http.Error(w, "管理页面渲染失败", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(b.Bytes())
+}

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">SSL 证书自动续签与发布</title>
+  <defs>
+    <linearGradient id="blue" x2=".8" y2="1">
+      <stop stop-color="#0878ec"/>
+      <stop offset="1" stop-color="#0a2b9f"/>
+    </linearGradient>
+    <linearGradient id="mint" x2="1" y2="1">
+      <stop stop-color="#acff99"/>
+      <stop offset=".45" stop-color="#49efb5"/>
+      <stop offset="1" stop-color="#12c6e5"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".65" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#d3e8ff"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="51" fill="url(#blue)"/>
+
+  <!-- Two tapered arrows follow the perimeter of the certificate. -->
+  <g fill="url(#mint)">
+    <path d="M26 143C14 87 47 36 96 22c25-7 49-5 71 4l5-12q1-3 4 0l16 31q2 4-3 4l-35 2q-4 0-1-3l8-9c-23-10-47-11-69-3-42 15-65 54-66 107Z"/>
+    <path d="M224 119c10 49-19 95-63 112-29 11-60 9-86-5l-6 11q-2 3-4 0l-14-32q-2-4 3-4l34 1q4 0 1 3l-7 8c24 13 51 15 75 6 40-15 62-51 67-100Z"/>
+  </g>
+
+  <!-- Certificate, folded corner, and keyhole. -->
+  <path d="M72 57h71l27 27v102a11 11 0 0 1-11 11H72a11 11 0 0 1-11-11V68a11 11 0 0 1 11-11Z" fill="url(#paper)"/>
+  <path d="M143 57v18a9 9 0 0 0 9 9h18Z" fill="#94bff7"/>
+  <path d="M143 74v2a10 10 0 0 0 10 10h15" fill="none" stroke="#ccdffc" stroke-width="2"/>
+  <path d="M77 91v-5a7 7 0 0 1 14 0v5" fill="none" stroke="#098857" stroke-width="5"/>
+  <rect x="73" y="89" width="22" height="18" rx="4" fill="#03ad68"/>
+  <path d="M84 95v6" stroke="white" stroke-width="3" stroke-linecap="round"/>
+
+  <!-- Draw the SSL lettering as paths so the mark scales without a font. -->
+  <g fill="none" stroke="#143e89" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round">
+    <path id="s" d="M114 93c-3-3-10-3-10 1 0 5 11 3 11 8 0 4-7 6-12 2"/>
+    <path d="M129 93c-3-3-10-3-10 1 0 5 11 3 11 8 0 4-7 6-12 2"/>
+    <path d="M136 91v14h10"/>
+  </g>
+  <path d="M77 122h52m-52 11h36" fill="none" stroke="#a0bfe9" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- A single flight trail crosses the page and leads to the paper plane. -->
+  <path d="M56 141c-20 12-29 27-19 34 17 13 116 0 165-57-52 43-125 56-153 49-10-3-5-13 7-26Z" fill="#bce2ff"/>
+  <path d="m176 88 57-23q3-1 2 2l-16 51q-1 3-3 1l-16-14-11 9 1-17-14-7q-2-1 0-2Z" fill="#fff"/>
+  <path d="m190 97 40-27-32 32-9 12Z" fill="#a8cff9"/>
+  <path d="m198 102 2 3-11 9Z" fill="#548ce2"/>
+
+  <!-- Wax seal with short ribbon tails. -->
+  <path d="m134 172-6 22 10-4 6 7 5-21Zm15 2 5 22 6-7 9 3-7-23Z" fill="#079c67"/>
+  <circle cx="148" cy="162" r="19" fill="#06bb77"/>
+  <path d="m139 162 6 6 12-14" fill="none" stroke="white" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

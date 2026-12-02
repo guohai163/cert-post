@@ -1,0 +1,120 @@
+:root {
+  --ink:#15332f; --muted:#556c66; --line:#d6dfd8; --surface:#fbfcf8;
+  --teal:#0d6859; --nav:#143c35; --wash:#f1f4ed;
+  color:var(--ink); background:var(--wash);
+  font:15px/1.6 Inter, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+*,*::before,*::after {box-sizing:border-box}
+body {margin:0}
+a {color:var(--teal); text-decoration:none; font-weight:600}
+a:hover {text-decoration:underline}
+button,input,select {font:inherit}
+button,.button {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px;
+  border:1px solid #b9cbc0; border-radius:7px; padding:8px 16px;
+  background:var(--surface); color:var(--ink); cursor:pointer; font-weight:600;
+}
+button:hover,.button:hover {filter:brightness(.96); text-decoration:none}
+button:active,.button:active {transform:translateY(1px)}
+.primary {background:var(--teal); color:#fff; border-color:var(--teal)}
+:focus-visible {outline:3px solid #d59133; outline-offset:3px}
+.dashboard {display:grid; grid-template-columns:226px minmax(0,1fr); min-height:100vh}
+aside {height:100dvh; position:sticky; top:0; display:flex; flex-direction:column; padding:28px 18px 18px; color:#eff9f3; background:var(--nav)}
+.brand {display:flex; align-items:center; gap:12px; font-size:20px; line-height:1.1; letter-spacing:.035em}
+aside .brand {padding:4px 10px 30px; border-bottom:1px solid #416059}
+.brand-mark {display:block; width:38px; height:38px; flex-shrink:0}
+.brand strong {white-space:nowrap; letter-spacing:0}
+.brand strong span {font-size:.8em}
+nav {display:grid; gap:6px; margin-top:28px}
+nav a {display:flex; align-items:center; gap:13px; padding:11px 15px; color:#ccdfd6; border-radius:7px; font-weight:500}
+nav a:hover {background:#254c43; text-decoration:none}
+nav a[aria-current] {color:#fff; background:#305a4d; box-shadow:inset 3px 0 #bce1a2}
+.icon,.empty-icon {display:inline-block; width:17px; height:17px; position:relative; flex-shrink:0; color:inherit}
+.domain-icon {border:1.6px solid; border-radius:100%}
+.domain-icon::before {content:""; position:absolute; inset:0 25%; border:1px solid; border-radius:50%}
+.domain-icon::after {content:""; position:absolute; top:46%; left:0; right:0; border-top:1px solid}
+.key-icon::before {content:""; position:absolute; width:55%; height:55%; border:1.7px solid; border-radius:50%; left:0; top:0}
+.key-icon::after {content:""; position:absolute; left:39%; top:58%; height:30%; width:66%; border-top:2px solid; border-right:2px solid; transform:rotate(45deg)}
+.terminal-icon {width:19px; height:15px; border:1.6px solid; border-radius:3px}
+.terminal-icon::after {content:"›_"; position:absolute; inset:-2px 2px; font: bold 11px/15px monospace}
+.account {margin-top:auto; padding:19px 5px 0; border-top:1px solid #416059; display:flex; gap:10px; align-items:center; font-size:14px}
+.avatar {width:33px; height:33px; border-radius:50%; background:#365d4b; color:#d4efc4; display:grid; place-items:center; font-weight:bold}
+.account form {margin-left:auto}
+.account .text {color:#dfede5}
+.text {background:transparent; padding:0; border:0; color:var(--teal)}
+main#main {width:100%; max-width:1500px; margin:0 auto; padding:34px clamp(20px,3.4vw,62px) 64px}
+.crumb {font-size:13px; color:var(--muted)}
+.crumb span {padding:0 8px; opacity:.65}
+header {display:flex; align-items:center; justify-content:space-between; gap:12px; margin:21px 0 27px}
+h1,h2,h3,p {margin:0}
+h1 {font-size:clamp(26px,3vw,36px); line-height:1.3; letter-spacing:-.045em}
+h2 {font-size:20px}
+h3 {font-size:17px}
+.metrics {display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin-bottom:26px; border:1px solid var(--line); border-radius:11px; overflow:hidden; background:var(--surface)}
+.metrics>div {padding:19px 24px; display:grid; gap:5px}
+.metrics>div+div {border-left:1px solid var(--line)}
+.metrics span {font-size:13px; color:var(--muted); display:flex; align-items:center; gap:7px}
+.metrics strong {font:500 36px/1.15 "IBM Plex Mono",ui-monospace,monospace; letter-spacing:-.06em}
+.dot {display:inline-block; width:7px; height:7px; border-radius:50%}
+.green {background:#438664}
+.amber {background:#ab7626}
+.table-wrap,.editor,.empty,.reveal {border:1px solid var(--line); border-radius:12px; background:var(--surface)}
+.table-wrap {overflow:auto}
+table {width:100%; border-collapse:collapse; text-align:left; font-size:14px}
+caption {text-align:left; font-size:16px; font-weight:bold; padding:18px}
+th,td {padding:14px 16px; vertical-align:top}
+th {color:var(--muted); background:#eaf0e8; font-size:12px; font-weight:600; white-space:nowrap}
+tbody tr+tr {border-top:1px solid var(--line)}
+small,.hint {display:block; color:var(--muted); font-size:13px}
+.mono,code {font-family:"IBM Plex Mono",ui-monospace,monospace; overflow-wrap:anywhere}
+.actions {display:flex; align-items:center; gap:12px; white-space:nowrap}
+.result {min-width:7em; max-width:24em; overflow-wrap:anywhere}
+.pill {display:inline-block; border-radius:15px; padding:2px 9px; background:#efece3; color:#755924; font-size:12px}
+.pill.ok {background:#e0efe0; color:#265d3d}
+.empty {padding:clamp(32px,6vw,78px) 20px; text-align:center}
+.empty .empty-icon {color:#4d7a66; margin-bottom:14px; transform:scale(1.5)}
+.empty p,.editor>p,.login-intro p,.reveal p,.danger-zone p {color:var(--muted); margin:.45em 0 1em; font-size:14px}
+.editor,.reveal {padding:clamp(18px,3vw,34px); max-width:730px}
+.editor h2 {margin-bottom:15px}
+label,fieldset {display:block; font-weight:600; font-size:14px; margin:16px 0}
+input:not([type=checkbox]):not([type=hidden]),select {
+  display:block; width:100%; margin-top:6px; padding:10px 12px; border:1px solid #aabcb0;
+  background:#fff; color:var(--ink); border-radius:6px;
+}
+input::placeholder {color:#718178}
+fieldset {border:1px solid var(--line); border-radius:7px; padding:6px 14px 10px}
+legend {padding:0 4px}
+.check {display:flex; align-items:center; gap:9px; font-weight:400}
+input[type=checkbox] {width:16px; height:16px; accent-color:var(--teal); flex-shrink:0}
+.form-actions,.bottom-actions {display:flex; align-items:center; gap:16px; margin-top:22px}
+.danger-zone {margin-top:28px; padding-top:20px; border-top:1px solid var(--line)}
+.danger {color:#963d32; border-color:#d9bcb4; background:#fffaf6}
+.notice,.alert {padding:12px 16px; border-radius:6px; background:#e0efdd; color:#245838; margin-bottom:18px}
+.alert {background:#f5e3da; color:#873a2c}
+.reveal {border:1px solid #9cbda5; margin-bottom:20px}
+.reveal code {border:1px solid var(--line); padding:10px 12px; background:#f1f5eb; border-radius:6px; display:block; user-select:all}
+.auth {min-height:100dvh; display:grid; place-items:center; padding:20px; background:radial-gradient(ellipse at top left,#dceadd,transparent 60%),var(--wash)}
+.login-card {width:min(100%,430px); padding:clamp(24px,5vw,40px); background:var(--surface); border:1px solid var(--line); border-top:4px solid var(--teal); border-radius:12px; box-shadow:0 10px 35px #17372c0c}
+.login-card .brand {margin-bottom:36px; font-size:17px}
+.login-card h1 {font-size:28px}
+.login-card .wide {width:100%; margin-top:9px}
+.skip {position:absolute; left:-1000px}
+.skip:focus {left:8px; top:8px; z-index:1; background:white; padding:6px}
+@media (max-width:780px){
+  .dashboard {display:block}
+  aside {position:static; height:auto; padding:12px 16px; display:grid; grid-template-columns:1fr auto; gap:12px}
+  aside .brand {border:0; padding:0; font-size:17px}
+  .brand-mark {width:31px; height:31px}
+  nav {grid-row:2; grid-column:1/-1; margin:0; display:flex; flex-wrap:wrap; gap:3px}
+  nav a {padding:6px 9px; font-size:13px; gap:7px}
+  .account {grid-row:1; grid-column:2; border:0; padding:0; margin:0}
+  .account .avatar,.account strong {display:none}
+  main#main {padding:20px 14px 40px}
+  header {margin:14px 0 20px}
+  .metrics>div {padding:14px 12px}
+  .metrics strong {font-size:28px}
+  .metrics {margin-bottom:16px}
+  .empty {padding:32px 16px}
+  .button {padding:7px 12px}
+  .table-wrap table {min-width:630px}
+}
