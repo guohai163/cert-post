@@ -31,3 +31,25 @@ CREATE TABLE IF NOT EXISTS acme_accounts (
  directory TEXT NOT NULL,email TEXT NOT NULL,data BLOB NOT NULL,
  PRIMARY KEY(directory,email)
 );
+CREATE TABLE IF NOT EXISTS certificate_revocations (
+ domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,
+ version TEXT NOT NULL,
+ requested_at INTEGER NOT NULL,
+ confirmed_at INTEGER NOT NULL DEFAULT 0,
+ retry_at INTEGER NOT NULL,
+ attempts INTEGER NOT NULL DEFAULT 0,
+ PRIMARY KEY(domain_id,version)
+);
+CREATE INDEX IF NOT EXISTS revocations_pending ON certificate_revocations(retry_at) WHERE confirmed_at=0;
+CREATE TABLE IF NOT EXISTS audit_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ at INTEGER NOT NULL DEFAULT (unixepoch()),
+ source TEXT NOT NULL,
+ actor TEXT NOT NULL,
+ action TEXT NOT NULL,
+ target TEXT NOT NULL,
+ version TEXT NOT NULL,
+ ip TEXT NOT NULL,
+ result TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_by_source ON audit_events(source,id);

@@ -6,7 +6,7 @@ die() {
     exit 1
 }
 
-[ "$#" -eq 1 ] || die "Usage: sudo sh install.sh https://certs.example.com"
+[ "$#" -eq 1 ] || die "Usage (as root): sh install.sh https://certs.example.com"
 base=${1%/}
 case "$base" in
     *[![:graph:]]*) die "Specify the HTTPS origin of the CertPost server." ;;
@@ -58,7 +58,7 @@ if [ "$systemd" = true ]; then
 fi
 
 printf '%s\n' 'Save your client key to /etc/cert-client/token and edit the config in /etc/cert-client.'
-printf '%s\n' 'Test the configuration with: sudo cert-client sync'
+printf '%s\n' 'Test the configuration with: /usr/local/bin/cert-client sync'
 if [ "$systemd" = true ]; then
-    printf '%s\n' 'Enable hourly sync with: sudo systemctl enable --now cert-client.timer'
+    printf '%s\n' 'Enable and start cert-client.timer, or schedule the sync command with cron.'
 fi

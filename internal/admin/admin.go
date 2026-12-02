@@ -7,16 +7,13 @@ import (
 	"embed"
 	"errors"
 	"html/template"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"os"
-	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"certpanel/internal/requestip"
 	"certpanel/internal/store"
 )
 
@@ -40,7 +37,7 @@ type server struct {
 	store     *store.Store
 	key       [32]byte
 	views     *template.Template
-	trusted   []netip.Prefix
+	trusted   requestip.Proxies
 	mu        sync.Mutex
 	sessions  map[string]session
 	attempts  map[string]attempt
@@ -68,23 +65,21 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 	if utf8.RuneCountInString(adminKey) < 64 {
 		return nil, errors.New("管理员密钥至少需要 64 个字符")
 	}
-	views, err := template.New("panel").Funcs(template.FuncMap{"date": formatDate, "tr": translate, "result": translateResult}).ParseFS(assets, "templates.html")
+	views, err := template.New("panel").Funcs(template.FuncMap{
+		"date": formatDate, "tr": translate, "result": translateResult,
+		"auditAction": func(action string) string { return auditActions[action] },
+		"auditDate":   func(at int64) string { return time.Unix(at, 0).In(panelTimeZone).Format("2006-01-02 15:04:05") },
+		"dictDomain":  func(page view, certificate domain) downloadView { return downloadView{page, certificate} },
+	}).ParseFS(assets, "templates.html")
 	if err != nil {
 		return nil, err
 	}
-	a := &server{store: s, key: sha256.Sum256([]byte(adminKey)), views: views, sessions: make(map[string]session), attempts: make(map[string]attempt)}
-	for _, raw := range strings.Split(os.Getenv("TRUSTED_PROXY_CIDRS"), ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		p, err := netip.ParsePrefix(raw)
-		if err != nil {
-			return nil, errors.New("TRUSTED_PROXY_CIDRS 需要有效 CIDR")
-		}
-		a.trusted = append(a.trusted, p)
+	trusted, err := requestip.Configured()
+	if err != nil {
+		return nil, err
 	}
-	return a, nil
+	return &server{store: s, key: sha256.Sum256([]byte(adminKey)), views: views, trusted: trusted,
+		sessions: make(map[string]session), attempts: make(map[string]attempt)}, nil
 }
 
 var panelTimeZone = time.FixedZone("UTC+8", 8*60*60)
@@ -160,6 +155,9 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if path == "/logout" {
+			event := s.adminEvent(r, "logout")
+			event.Result = "success"
+			s.note(r, event)
 			s.mu.Lock()
 			delete(s.sessions, c.Value)
 			s.mu.Unlock()
@@ -178,22 +176,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) ip(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		host = r.RemoteAddr
-	}
-	peer, err := netip.ParseAddr(host)
-	if err != nil {
-		return "unknown"
-	}
-	for _, p := range s.trusted {
-		if p.Contains(peer.Unmap()) {
-			if ip, err := netip.ParseAddr(r.Header.Get("X-Real-IP")); err == nil {
-				return ip.Unmap().String()
-			}
-		}
-	}
-	return peer.Unmap().String()
+	return s.trusted.IP(r)
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request) {
@@ -243,6 +226,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		lim.n++
 		s.attempts[ip] = lim
 		s.mu.Unlock()
+		s.note(r, s.adminEvent(r, "login"))
 		s.render(w, r, 401, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "管理密钥不正确。"})
 		return
 	}
@@ -262,6 +246,9 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions[id] = session{csrf: csrf, expires: now.Add(8 * time.Hour)}
 	s.mu.Unlock()
+	event := s.adminEvent(r, "login")
+	event.Result = "success"
+	s.note(r, event)
 	cookie(w, loginCookie, "", -1)
 	cookie(w, sessionCookie, id, 8*60*60)
 	http.Redirect(w, r, "/domains", 303)

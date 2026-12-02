@@ -1,11 +1,13 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -227,8 +229,10 @@ post_sync: |
 	if err = os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var published store.Bundle
 	for version := 1; version <= 2; version++ {
 		bundle := testcerts.Bundle(t, domainID, "example.test", int64(version))
+		published = bundle
 		publishTestVersion(t, s, bundle)
 		if err := client.Sync(context.Background(), configPath); err != nil {
 			t.Fatal(err)
@@ -246,6 +250,33 @@ post_sync: |
 		count, err := os.ReadFile(reloads)
 		if err != nil || strings.Count(string(count), "reload\n") != version {
 			t.Fatal("local reload did not run once per update")
+		}
+	}
+	if page := b.page(t, "/domains?edit="+allowed, nil); !strings.Contains(page, "吊销证书") ||
+		!strings.Contains(page, "下载 ZIP") {
+		t.Fatal("published certificate actions are missing")
+	}
+	form := url.Values{"csrf": {csrf}, "id": {allowed}, "version": {published.Version}}
+	resp, err := b.http.PostForm(b.base+"/domains/download", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipData, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil || resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/zip" ||
+		!strings.Contains(resp.Header.Get("Content-Disposition"), "example.test.zip") ||
+		resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("invalid ZIP response: HTTP %d, %v", resp.StatusCode, err)
+	}
+	z, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
+	if err != nil || len(z.File) != 4 {
+		t.Fatalf("invalid certificate archive: %v", err)
+	}
+	for name, expected := range map[string]string{"cert.pem": published.Cert, "chain.pem": published.Chain,
+		"fullchain.pem": published.Fullchain, "privkey.pem": published.Privkey} {
+		got, err := fs.ReadFile(z, name)
+		if err != nil || string(got) != expected {
+			t.Fatalf("incorrect ZIP entry %s: %v", name, err)
 		}
 	}
 	if err := client.Sync(context.Background(), configPath); err != nil {
@@ -274,6 +305,40 @@ post_sync: |
 	newKey := formValue(t, save("/clients/reset", url.Values{"id": {clientIDString}, "months": {"6"}}), issuedKey)
 	assertHTTP(newKey, path, 200)
 	assertHTTP(token, path, 401)
+	if audit := b.page(t, "/audit?source=client&lang=en", nil); !strings.Contains(audit, "host-a") ||
+		!strings.Contains(audit, "Download certificate") || !strings.Contains(audit, published.Version) ||
+		strings.Contains(audit, token) || strings.Contains(audit, "Download ZIP") {
+		t.Fatal("client audit filter did not show the expected event metadata")
+	}
+	if audit := b.page(t, "/audit?source=admin", nil); !strings.Contains(audit, "Download ZIP") ||
+		!strings.Contains(audit, "example.test") || strings.Contains(audit, "test-dns-token") {
+		t.Fatal("admin audit filter did not show the expected event metadata")
+	}
+	stale, err := b.http.PostForm(b.base+"/domains/revoke", url.Values{"id": {allowed}, "version": {"stale"}, "csrf": {csrf}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.Body.Close()
+	if stale.StatusCode != http.StatusBadRequest {
+		t.Fatal("stale revocation request was accepted")
+	}
+	save("/domains/revoke", form)
+	assertHTTP(newKey, path, 404)
+	var auto bool
+	if err := s.DB.QueryRow("SELECT auto FROM domains WHERE id=?", domainID).Scan(&auto); err != nil || auto {
+		t.Fatal("revocation did not pause renewal")
+	}
+	blocked, err := b.http.PostForm(b.base+"/domains/download", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked.Body.Close()
+	if blocked.StatusCode != http.StatusBadRequest {
+		t.Fatal("pending revocation did not block ZIP download")
+	}
+	if pending := b.page(t, "/domains", nil); !strings.Contains(pending, "Revocation pending") {
+		t.Fatal("dashboard did not show that revocation is pending")
+	}
 	if _, err = s.DB.Exec("UPDATE clients SET expires_at=unixepoch()-1 WHERE id=?", clientID); err != nil {
 		t.Fatal(err)
 	}

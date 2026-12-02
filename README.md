@@ -43,6 +43,14 @@ curl --fail --silent --show-error http://127.0.0.1:8080/healthz
 3. 自动签发默认开启，保存后即可查看任务状态。也可关闭自动签发，再点击手动签发。签发期间需要对外访问 ACME、DNS 服务商 API 及权威 DNS。成功后页面显示证书到期和预计续签时间。失败原因和下次重试时间可在同一页查看。
 4. 在 **客户机** 中建立一台客户机，勾选需要交付的证书，选择 3、6、9 或 12 个月的密钥期限。把一次性展示的密钥保存到客户机。更改授权后立即影响后续拉取。重发密钥后请同步更新该机器上的 token 文件。
 
+### 手工下载、吊销与审计
+
+在 **域名与证书** 中点击 **下载 ZIP**，可取得当前有效版本的 `cert.pem`、`chain.pem`、`fullchain.pem` 和 `privkey.pem`。ZIP 包含私钥。
+
+进入域名的 **管理** 页面可以吊销当前证书。提交后立即停止分发该版本，关闭自动续签，并向原签发 CA 提交吊销。CA 确认后页面显示 **已吊销**，失败时显示下次重试时间。已经下载到客户机的文件保留在该机器上，需要在使用证书的服务中更换或移除。确认吊销后，可以手工签发新证书或重新启用自动签发。旧证书缺少签发 CA 信息且找不到原 ACME 账户时，服务端会向当前配置的 ACME CA 提交吊销。
+
+侧栏的 **审计记录** 可查看后台登录、页面访问、管理操作、客户机证书下载和 CA 吊销结果。记录保存在 SQLite，可按来源筛选和向前翻页。审计显示操作时间、操作者、对象、证书版本、来源 IP 和执行结果。后台目前使用单一管理员登录，后台操作统一显示为 **管理员**。
+
 ### Staging 联调
 
 可在同一宿主机另建 Compose 项目，用独立数据卷和另一个 HTTPS 测试站点。测试站点的反向代理指向 8081，选择自己控制的测试域名及对应 DNS 凭据。测试首签、手动续签、客户机同步完成后，再在正式管理站点录入生产域名。
@@ -56,25 +64,91 @@ Staging 会实际修改测试域名的 DNS TXT 记录。签出的证书使用测
 
 ## 使用 HTTPS 安装 Linux 客户机
 
-服务端镜像包含 Linux x86_64 和 ARM64 的静态客户端。打开后台的 **客户机 → 安装客户端**，复制对应站点的安装命令，也可以在 Linux 客户机上直接执行下面的命令。将地址替换为服务端的 HTTPS 站点。
+服务端镜像包含 Linux x86_64 和 ARM64 的静态客户端。以下命令在客户机上以 root 执行。可直接以 root 登录，或用 `sudo -i` 进入 root shell。后台的 **客户机 → 安装客户端** 会显示此站点的 HTTPS 安装命令。
+
+### 安装依赖
+
+**Ubuntu / Debian**
 
 ```sh
-certpost_url='https://certs.example.com'
-installer=$(mktemp)
-curl -q -fsS --proto '=https' "$certpost_url/downloads/install.sh" -o "$installer" &&
-  sudo sh "$installer" "$certpost_url"
-rm -f "$installer"
+apt-get update && apt-get install -y curl ca-certificates
+```
+
+**CentOS Stream / RHEL / Rocky Linux / AlmaLinux**
+
+```sh
+dnf install -y ca-certificates /usr/bin/curl
+```
+
+**CentOS Linux 7**
+
+CentOS Linux 7 已停止维护。此命令需要可用的软件源。[CentOS 生命周期](https://centos.org/cl-vs-cs/)
+
+```sh
+yum install -y curl ca-certificates
+```
+
+**Alpine Linux**
+
+```sh
+apk add --no-cache curl ca-certificates
+```
+
+### 下载、配置和首次同步
+
+将示例地址替换为 CertPost 的 HTTPS 站点。
+
+```sh
+(
+  set -e
+  certpost_url='https://certs.example.com'
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -q -fsS --proto '=https' --location --max-redirs 0 \
+    "$certpost_url/downloads/install.sh" -o "$installer"
+  sh "$installer" "$certpost_url"
+)
 ```
 
 安装脚本根据客户端架构下载二进制，生成 `/etc/cert-client/config.yaml`，并在运行 systemd 的主机上安装服务和定时器。重复安装会保留已有配置和 token 文件。把后台生成的客户机密钥写入 `/etc/cert-client/token`，编辑配置后执行首次同步。
 
 ```sh
-sudoedit /etc/cert-client/config.yaml /etc/cert-client/token
-sudo cert-client sync
-sudo systemctl enable --now cert-client.timer
+vi /etc/cert-client/config.yaml
+vi /etc/cert-client/token
+/usr/local/bin/cert-client sync
 ```
 
-systemd 定时器每小时同步一次，可以用 `journalctl -u cert-client.service` 查看日志。没有 systemd 时，可把 `0 * * * * /usr/local/bin/cert-client sync` 加到 root 的 crontab 中。已有的 `/etc/cert-client/config.json` 和 `reload_command` 仍可用。两种默认配置同时存在时优先使用 YAML，也可用 `cert-client sync -config /绝对路径` 显式选择。
+升级时可以继续编辑现有的 `/etc/cert-client/config.json`。两种默认配置同时存在时优先使用 YAML，也可用 `cert-client sync -config /绝对路径` 显式选择。
+
+### 启用每小时同步
+
+首次同步成功后，在使用 systemd 的 Ubuntu、Debian、CentOS Stream、RHEL 及其衍生发行版上启用定时器。日志可通过 `journalctl -u cert-client.service` 查看。
+
+```sh
+systemctl enable --now cert-client.timer
+systemctl list-timers cert-client.timer
+```
+
+在使用 OpenRC 的 Alpine Linux 上启用 `crond`。
+
+```sh
+rc-update add crond default
+rc-service crond start
+```
+
+在 CentOS Linux 7 上使用 `cronie`。
+
+```sh
+yum install -y cronie
+systemctl enable crond
+systemctl start crond
+```
+
+使用 cron 时，运行 `crontab -e`，把下面一行加入 root 的 crontab。同步后脚本若调用 `nginx` 或 `kubectl`，请使用绝对路径或在脚本中设置 `PATH`。
+
+```cron
+0 * * * * /usr/local/bin/cert-client sync
+```
 
 ### 设置证书路径和同步后脚本
 

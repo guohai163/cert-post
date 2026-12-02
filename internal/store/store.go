@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/mail"
 	"net/url"
@@ -112,6 +113,15 @@ func (s *Store) init() error {
 			return err
 		}
 	}
+	var hasDirectory bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('domains') WHERE name='issued_directory')").Scan(&hasDirectory); err != nil {
+		return err
+	}
+	if !hasDirectory {
+		if _, err = tx.Exec("ALTER TABLE domains ADD COLUMN issued_directory TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	const marker = "certpanel/master-key/v1"
 	var value []byte
 	err = tx.QueryRow("SELECT value FROM metadata WHERE name='key_check'").Scan(&value)
@@ -156,4 +166,23 @@ func Expiry(now time.Time, months int) (time.Time, error) {
 	start := time.Date(y, m+time.Month(months), 1, now.Hour(), now.Minute(), now.Second(), now.Nanosecond(), now.Location())
 	last := start.AddDate(0, 1, -1).Day()
 	return start.AddDate(0, 0, min(d, last)-1), nil
+}
+
+// PublishedBundle opens and checks a certificate snapshot against its database identity.
+func (s *Store) PublishedBundle(sealed []byte, id int64, domain, version string) (Bundle, []byte, error) {
+	var bundle Bundle
+	plain, err := s.Open(sealed)
+	if err != nil {
+		return bundle, nil, err
+	}
+	if err := json.Unmarshal(plain, &bundle); err != nil {
+		return bundle, nil, err
+	}
+	if bundle.ID != id || bundle.Domain != domain || bundle.Version != version {
+		return bundle, nil, errors.New("certificate bundle identity mismatch")
+	}
+	if err := ValidateBundle(bundle, time.Now()); err != nil {
+		return bundle, nil, err
+	}
+	return bundle, plain, nil
 }

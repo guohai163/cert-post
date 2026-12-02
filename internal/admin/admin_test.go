@@ -213,11 +213,21 @@ func TestClientSetupAndLanguagePreference(t *testing.T) {
 		t.Fatal("English sign-in page is missing")
 	}
 	b.authenticate()
-	if page := b.request("GET", "/clients?setup=1", nil, 200); !strings.Contains(page, "Install client") ||
-		!strings.Contains(page, "https://panel.test") || !strings.Contains(page, "/downloads/config.example.yaml") {
-		t.Fatal("client setup page is missing the English installation instructions")
+	page := b.request("GET", "/clients?setup=1", nil, 200)
+	for _, expected := range []string{
+		"Install dependencies", "Install over HTTPS", "https://panel.test", "/downloads/config.example.yaml",
+		"apt-get install -y curl ca-certificates", "dnf install -y ca-certificates /usr/bin/curl",
+		"yum install -y curl ca-certificates", "apk add --no-cache curl ca-certificates",
+		"systemctl enable --now cert-client.timer", "rc-service crond start",
+		"0 * * * * /usr/local/bin/cert-client sync",
+	} {
+		if !strings.Contains(page, expected) {
+			t.Errorf("English client setup page is missing %q", expected)
+		}
 	}
-	b.request("GET", "/clients?setup=1&lang=zh-CN", nil, 200)
+	if page := b.request("GET", "/clients?setup=1&lang=zh-CN", nil, 200); !strings.Contains(page, "安装依赖") {
+		t.Fatal("client setup page is missing the Chinese installation instructions")
+	}
 	if page := b.request("GET", "/clients", nil, 200); !strings.Contains(page, `<html lang="zh-CN">`) ||
 		!strings.Contains(page, "安装客户端") {
 		t.Fatal("language preference was not saved")

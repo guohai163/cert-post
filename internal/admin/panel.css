@@ -215,6 +215,11 @@ input[type="checkbox"] { width: 16px; height: 16px; flex: none; }
 pre { overflow: auto; font-size: 12px; }
 pre code { overflow-wrap: normal; }
 .setup h2 { margin-top: 19px; }
+.setup-options { display: grid; gap: 6px; margin-bottom: 14px; }
+.setup-options details { border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; }
+.setup-options summary { cursor: pointer; font-weight: 550; }
+.setup-options details > p { margin: 8px 0; }
+.setup-options details > pre { margin: 8px 0 0; }
 
 .auth { min-height: 100dvh; display: grid; grid-template-rows: auto 1fr; padding: 16px 20px; background: var(--sidebar); }
 .auth-preferences { justify-self: end; }
@@ -241,7 +246,17 @@ pre code { overflow-wrap: normal; }
   .account .avatar, .account strong { display: none; }
   .topbar { min-height: 0; padding: 8px 14px; }
   .crumb span { margin: 0 3px; }
-  .setup pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .setup pre, .setup pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
   .metrics > div { padding: 12px 8px; }
   .metrics strong { font-size: 23px; }
 }
+
+.audit-icon { border: 1.5px solid; border-radius: 3px; }
+.audit-icon::after { content: ""; position: absolute; inset: 4px 3px; border-top: 1px solid; border-bottom: 1px solid; }
+.audit-filters, .audit-pagination { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.audit-filters [aria-current] { background: var(--selected); }
+.audit-pagination { justify-content: flex-end; margin: 14px 0 0; }
+.audit-table td { overflow-wrap: anywhere; }
+.audit-table td .mono { max-width: 22ch; }
+.nowrap { white-space: nowrap; }
+.pending-fields { padding: 0; margin: 0; border: 0; }

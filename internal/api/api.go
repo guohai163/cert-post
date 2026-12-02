@@ -11,13 +11,18 @@ import (
 	"strings"
 	"time"
 
+	"certpanel/internal/requestip"
 	"certpanel/internal/store"
 )
 
-type handler struct{ s *store.Store }
+type handler struct {
+	s       *store.Store
+	proxies requestip.Proxies
+}
 
 func New(s *store.Store) http.Handler {
-	h := handler{s}
+	proxies, _ := requestip.Configured()
+	h := handler{s, proxies}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/certificates", h.list)
 	mux.HandleFunc("GET /api/v1/certificates/{id}/bundle", h.bundle)
@@ -34,30 +39,32 @@ func fail(w http.ResponseWriter, code int) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": http.StatusText(code)})
 }
 
-func (h handler) authorize(w http.ResponseWriter, r *http.Request) (int64, bool) {
+func (h handler) authorize(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
 	kind, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	var id int64
+	var name string
 	if strings.EqualFold(kind, "Bearer") && len(key) == 64 {
 		if _, err := hex.DecodeString(key); err == nil {
-			err = h.s.DB.QueryRowContext(r.Context(), "SELECT id FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>?", store.TokenHash(key), time.Now().Unix()).Scan(&id)
+			err = h.s.DB.QueryRowContext(r.Context(), "SELECT id,name FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>?", store.TokenHash(key), time.Now().Unix()).Scan(&id, &name)
 			if err == nil {
-				return id, true
+				return id, name, true
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				fail(w, 500)
-				return 0, false
+				return 0, "", false
 			}
 		}
 	}
 	w.Header().Set("WWW-Authenticate", `Bearer realm="certificates"`)
 	fail(w, 401)
-	return 0, false
+	return 0, "", false
 }
 
 // Recheck client state together with grants and the active version in a single snapshot.
 const available = ` FROM domains d JOIN grants g ON g.domain_id=d.id JOIN clients c ON c.id=g.client_id
  WHERE c.id=? AND c.token_hash=? AND c.revoked=0 AND c.expires_at>unixepoch()
- AND d.bundle IS NOT NULL AND d.not_after>unixepoch()`
+ AND d.bundle IS NOT NULL AND d.not_after>unixepoch()
+ AND NOT EXISTS(SELECT 1 FROM certificate_revocations r WHERE r.domain_id=d.id AND r.version=d.version)`
 
 func keyDigest(r *http.Request) []byte {
 	_, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
@@ -65,7 +72,7 @@ func keyDigest(r *http.Request) []byte {
 }
 
 func (h handler) list(w http.ResponseWriter, r *http.Request) {
-	id, ok := h.authorize(w, r)
+	id, _, ok := h.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -94,7 +101,7 @@ func (h handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) bundle(w http.ResponseWriter, r *http.Request) {
-	client, ok := h.authorize(w, r)
+	client, name, ok := h.authorize(w, r)
 	if !ok {
 		return
 	}
@@ -103,25 +110,42 @@ func (h handler) bundle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404)
 		return
 	}
+	ctx := r.Context()
+	event := store.AuditEvent{Source: "client", Actor: name, Action: "certificates.download", Target: strconv.FormatInt(id, 10), IP: h.proxies.IP(r), Result: "failed"}
+	tx, err := h.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		fail(w, 500)
+		return
+	}
+	defer tx.Rollback()
 	var encrypted []byte
-	var domain, version string
-	err = h.s.DB.QueryRowContext(r.Context(), "SELECT d.bundle,d.name,d.version"+available+" AND d.id=?", client, keyDigest(r), id).Scan(&encrypted, &domain, &version)
-	if errors.Is(err, sql.ErrNoRows) {
-		fail(w, 404)
-		return
+	err = tx.QueryRowContext(ctx, "SELECT d.bundle,d.name,d.version"+available+" AND d.id=?", client, keyDigest(r), id).Scan(&encrypted, &event.Target, &event.Version)
+	code := http.StatusOK
+	var data []byte
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		code = http.StatusNotFound
+	case err != nil:
+		code = http.StatusInternalServerError
+	default:
+		if _, data, err = h.s.PublishedBundle(encrypted, id, event.Target, event.Version); err != nil {
+			code = http.StatusInternalServerError
+		} else {
+			event.Result = "success"
+		}
 	}
-	if err != nil {
+	if r.Method == http.MethodGet {
+		if err := store.RecordAudit(ctx, tx, event); err != nil {
+			fail(w, 500)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		fail(w, 500)
 		return
 	}
-	data, err := h.s.Open(encrypted)
-	if err != nil {
-		fail(w, 500)
-		return
-	}
-	var b store.Bundle
-	if json.Unmarshal(data, &b) != nil || b.ID != id || b.Domain != domain || b.Version != version || store.ValidateBundle(b, time.Now()) != nil {
-		fail(w, 500)
+	if code != http.StatusOK {
+		fail(w, code)
 		return
 	}
 	_, _ = w.Write(data)

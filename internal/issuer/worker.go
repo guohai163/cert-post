@@ -130,6 +130,9 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 	if err := w.cleanRecords(ctx, "retry_at<=?", time.Now().Unix()); err != nil && ctx.Err() == nil {
 		log.Print("部分 DNS 验证记录清理失败，已计划重试")
 	}
+	if handled, err := w.revokeNext(ctx); handled || err != nil {
+		return handled, err
+	}
 	j, err := w.claim(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w.refreshNext(ctx)
@@ -161,7 +164,7 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE domains SET version=?,not_after=?,renew_at=?,ari_checked=0,bundle=?,issued_account=?,last_result='签发成功' WHERE id=?`, bundle.Version, bundle.ExpiresAt.Unix(), renewAt.Unix(), blob, j.issuedAccount, j.id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE domains SET version=?,not_after=?,renew_at=?,ari_checked=0,bundle=?,issued_account=?,issued_directory=?,last_result='签发成功' WHERE id=?`, bundle.Version, bundle.ExpiresAt.Unix(), renewAt.Unix(), blob, j.issuedAccount, w.directory, j.id); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM jobs WHERE domain_id=?", j.id); err != nil {

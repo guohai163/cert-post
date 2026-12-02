@@ -32,6 +32,9 @@ type view struct {
 	Domain                                                 domain
 	Client                                                 client
 	Selected                                               map[int64]bool
+	AuditEvents                                            []store.AuditEvent
+	AuditSource, AuditNext                                 string
+	AuditOlder                                             bool
 	Valid, Pending                                         int
 }
 
@@ -41,9 +44,12 @@ type credential struct {
 	Uses           int
 }
 type domain struct {
-	ID, CredentialID, NotAfter, RenewAt, RunAt int64
-	Name, Credential, Job, Last, Status, Email string
-	Auto                                       bool
+	ID, CredentialID, NotAfter, RenewAt, RunAt          int64
+	Name, Credential, Job, Last, Status, Email, Version string
+	Revoking, Downloadable                              bool
+	RevokeAttempts                                      int
+	RevokeRetry                                         int64
+	Auto                                                bool
 }
 type client struct {
 	ID, Expires              int64
@@ -71,6 +77,10 @@ var installHost = regexp.MustCompile(`^([a-zA-Z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9
 
 func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	section := strings.TrimPrefix(r.URL.Path, "/")
+	if section == "audit" {
+		s.auditPage(w, r, csrf)
+		return
+	}
 	titles := map[string]string{"domains": "域名与证书", "credentials": "DNS 凭据", "clients": "客户机"}
 	title, ok := titles[section]
 	if !ok {
@@ -86,6 +96,7 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 		if installHost.MatchString(r.Host) {
 			v.InstallOrigin = "https://" + r.Host
 		}
+		s.note(r, store.AuditEvent{Source: "admin", Action: "view", Target: "client-setup", IP: s.ip(r), Result: "success"})
 		s.render(w, r, 200, "panel", v)
 		return
 	}
@@ -129,9 +140,23 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 		v.Notice = "签发任务已进入队列"
 	case "revoke":
 		v.Notice = "客户机密钥已吊销"
+	case "revoke-cert":
+		v.Notice = "证书吊销已提交"
 	case "reset":
 		v.Notice = "已签发新的客户机密钥"
 	}
+	target := section
+	if v.Editing {
+		switch section {
+		case "domains":
+			target = v.Domain.Name
+		case "clients":
+			target = v.Client.Name
+		case "credentials":
+			target = v.Credential.Name
+		}
+	}
+	s.note(r, store.AuditEvent{Source: "admin", Action: "view", Target: target, IP: s.ip(r), Result: "success"})
 	s.render(w, r, 200, "panel", v)
 }
 
@@ -158,17 +183,25 @@ func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
 		}
 	}
 	if v.Section == "domains" || v.Section == "clients" {
-		rows, err := s.store.DB.QueryContext(ctx, `SELECT d.id,d.name,d.credential_id,c.name,d.auto,d.not_after,d.renew_at,d.last_result,COALESCE(j.state,''),COALESCE(j.run_at,0),d.acme_email FROM domains d JOIN credentials c ON c.id=d.credential_id LEFT JOIN jobs j ON j.domain_id=d.id ORDER BY d.name`)
+		rows, err := s.store.DB.QueryContext(ctx, `SELECT d.id,d.name,d.credential_id,c.name,d.auto,d.not_after,d.renew_at,d.last_result,COALESCE(j.state,''),COALESCE(j.run_at,0),d.acme_email,d.version,d.bundle IS NOT NULL,COALESCE(r.confirmed_at,0),COALESCE(r.attempts,0),COALESCE(r.retry_at,0),r.domain_id IS NOT NULL FROM domains d JOIN credentials c ON c.id=d.credential_id LEFT JOIN jobs j ON j.domain_id=d.id LEFT JOIN certificate_revocations r ON r.domain_id=d.id AND r.version=d.version ORDER BY d.name`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var x domain
-			if err := rows.Scan(&x.ID, &x.Name, &x.CredentialID, &x.Credential, &x.Auto, &x.NotAfter, &x.RenewAt, &x.Last, &x.Job, &x.RunAt, &x.Email); err != nil {
+			var hasBundle, hasRevocation bool
+			var confirmed int64
+			if err := rows.Scan(&x.ID, &x.Name, &x.CredentialID, &x.Credential, &x.Auto, &x.NotAfter, &x.RenewAt, &x.Last, &x.Job, &x.RunAt, &x.Email, &x.Version, &hasBundle, &confirmed, &x.RevokeAttempts, &x.RevokeRetry, &hasRevocation); err != nil {
 				return err
 			}
+			x.Revoking = hasRevocation && confirmed == 0
+			x.Downloadable = !hasRevocation && hasBundle && x.NotAfter > time.Now().Unix()
 			switch {
+			case x.Revoking:
+				x.Status = "吊销中"
+			case hasRevocation:
+				x.Status = "已吊销"
 			case x.NotAfter == 0:
 				x.Status = "待签发"
 			case x.NotAfter <= time.Now().Unix():
@@ -258,6 +291,20 @@ func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {
 		http.NotFound(w, r)
 		return
 	}
+	if _, ok := auditActions[section+"."+action]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if section == "domains" && action == "download" {
+		s.downloadZIP(w, r, csrf)
+		return
+	}
+	event := s.adminEvent(r, section+"."+action)
+	defer func() {
+		if event.Result != "success" {
+			s.note(r, event)
+		}
+	}()
 	tx, err := s.store.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		s.report(w, r, section, csrf, err)
@@ -273,12 +320,23 @@ func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {
 			return
 		}
 	}
+	if id != 0 {
+		err = tx.QueryRow("SELECT name FROM "+section+" WHERE id=?", id).Scan(&event.Target)
+		if err != nil {
+			s.report(w, r, section, csrf, err)
+			return
+		}
+	}
 	var token string
 	switch section {
 	case "credentials":
 		err = s.changeCredential(tx, action, id, f)
 	case "domains":
-		err = changeDomain(tx, action, id, f)
+		if action == "revoke" {
+			err = queueRevocation(tx, id, f, &event)
+		} else {
+			err = changeDomain(tx, action, id, f)
+		}
 	case "clients":
 		token, err = changeClient(tx, action, id, f)
 	}
@@ -294,11 +352,26 @@ func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {
 		}
 	}
 	if err == nil {
+		if action == "save" && (section != "domains" || id == 0) {
+			event.Target = strings.TrimSpace(f.Get("name"))
+			if section == "domains" {
+				event.Target, _ = store.NormalizeDomain(event.Target)
+			}
+		}
+		success := event
+		success.Result = "success"
+		err = store.RecordAudit(r.Context(), tx, success)
+	}
+	if err == nil {
 		err = tx.Commit()
 	}
 	if err != nil {
 		s.report(w, r, section, csrf, err)
 		return
+	}
+	event.Result = "success"
+	if section == "domains" && action == "revoke" {
+		action = "revoke-cert"
 	}
 	target := "/" + section + "?done=" + action
 	if handle != "" {
@@ -402,6 +475,15 @@ func (s *server) changeCredential(tx *sql.Tx, action string, id int64, f url.Val
 }
 
 func changeDomain(tx *sql.Tx, action string, id int64, f url.Values) error {
+	if id != 0 {
+		var pending bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM certificate_revocations WHERE domain_id=? AND confirmed_at=0)", id).Scan(&pending); err != nil {
+			return err
+		}
+		if pending {
+			return formError("证书正在吊销，请等待证书机构确认。")
+		}
+	}
 	switch action {
 	case "issue":
 		var email string

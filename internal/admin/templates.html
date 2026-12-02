@@ -53,6 +53,7 @@
       <a href="/domains" {{if eq .Section "domains"}}aria-current="page"{{end}}><span class="icon domain-icon" aria-hidden="true"></span>{{tr $.Lang "域名与证书"}}</a>
       <a href="/credentials" {{if eq .Section "credentials"}}aria-current="page"{{end}}><span class="icon key-icon" aria-hidden="true"></span>{{tr $.Lang "DNS 凭据"}}</a>
       <a href="/clients" {{if eq .Section "clients"}}aria-current="page"{{end}}><span class="icon terminal-icon" aria-hidden="true"></span>{{tr $.Lang "客户机"}}</a>
+      <a href="/audit" {{if eq .Section "audit"}}aria-current="page"{{end}}><span class="icon audit-icon" aria-hidden="true"></span>{{tr $.Lang "审计记录"}}</a>
     </nav>
     <div class="account"><span class="avatar" aria-hidden="true">A</span><strong>{{tr $.Lang "管理员"}}</strong>
       <form method="post" action="/logout">
@@ -69,9 +70,9 @@
     <main id="main">
     <div class="page-heading">
       <h1>{{tr $.Lang .Title}}</h1>
-      <div class="heading-actions">
+      {{if ne .Section "audit"}}<div class="heading-actions">
       {{if or .Editing .Creating .Setup}}<a class="button" href="/{{.Section}}">{{tr $.Lang "返回列表"}}</a>{{else}}{{if eq .Section "clients"}}<a class="button" href="/clients?setup=1">{{tr $.Lang "安装客户端"}}</a>{{end}}<a class="button primary" href="/{{.Section}}?new=1"><b aria-hidden="true">＋</b> {{if eq .Section "domains"}}{{tr $.Lang "添加域名"}}{{else if eq .Section "credentials"}}{{tr $.Lang "添加凭据"}}{{else}}{{tr $.Lang "创建客户机"}}{{end}}</a>{{end}}
-      </div>
+      </div>{{end}}
     </div>
     {{if .Notice}}
     <p class="notice" role="status">{{tr $.Lang .Notice}}</p>{{end}}
@@ -80,7 +81,8 @@
       <h2>{{tr $.Lang "保存 %s 的客户机密钥" .TokenOwner}}</h2>
       <p>{{tr $.Lang "此密钥仅展示一次，请保存至客户机的密钥文件。"}}</p><code id="issued-key">{{.Token}}</code>
     </section>{{end}}
-    {{if .Setup}}{{template "clientSetup" .}}
+    {{if eq .Section "audit"}}{{template "audit" .}}
+    {{else if .Setup}}{{template "clientSetup" .}}
     {{else if or .Creating .Editing}}
     <section class="editor">{{if eq .Section "domains"}}{{template "domainForm" .}}{{else if eq .Section "credentials"}}{{template "credentialForm" .}}{{else}}{{template "clientForm" .}}{{end}}
     </section>
@@ -116,16 +118,17 @@
       {{range .Domains}}
       <tr>
         <td><strong class="mono">{{.Name}}</strong><small class="mono">*.{{.Name}}</small><small>{{.Credential}}</small></td>
-        <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{tr $.Lang .Status}}</span>{{if .NotAfter}}<small>{{tr $.Lang "到期"}} {{date .NotAfter}}</small>{{end}}</td>
+        <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{tr $.Lang .Status}}</span>{{if .NotAfter}}<small>{{tr $.Lang "到期"}} {{date .NotAfter}}</small>{{end}}{{if .RevokeAttempts}}{{if .Revoking}}<small>{{tr $.Lang "等待重试"}} · {{date .RevokeRetry}}</small>{{end}}{{end}}</td>
         <td>{{if not .Email}}<a href="/domains?edit={{.ID}}">{{tr $.Lang "配置 ACME 联系邮箱"}}</a>{{else if .Auto}}{{tr $.Lang "自动续签"}}<small>{{if .RenewAt}}{{date .RenewAt}}{{else}}{{tr $.Lang "等待首次签发"}}{{end}}</small>{{else}}{{tr $.Lang "手动签发"}}{{end}}</td>
         <td class="result">{{if eq .Job "running"}}{{tr $.Lang "签发中"}}{{else if .Job}}{{tr $.Lang "已排队"}}<small>{{date .RunAt}}</small>{{end}}{{if .Last}}<small>{{result $.Lang .Last}}</small>{{else if not .Job}}—{{end}}</td>
         <td>
         <div class="actions"><a href="/domains?edit={{.ID}}">{{tr $.Lang "管理"}}</a>
-          {{if .Email}}<form action="/domains/issue" method="post">
+          {{if and .Email (not .Revoking)}}<form action="/domains/issue" method="post">
             {{template "csrf" $}}
             <input type="hidden" name="id" value="{{.ID}}">
             <button class="text">{{tr $.Lang "签发"}}</button>
           </form>{{end}}
+          {{if .Downloadable}}{{template "downloadZIP" (dictDomain $ .)}}{{end}}
         </div></td>
       </tr>{{end}}
     </tbody>
@@ -195,6 +198,7 @@
 {{define "domainForm"}}
 <h2>{{if .Editing}}{{tr $.Lang "管理 %s" .Domain.Name}}{{else}}{{tr $.Lang "添加域名"}}{{end}}</h2>{{if .Credentials}}
 <form action="/domains/save" method="post">
+  {{if .Domain.Revoking}}<fieldset disabled class="pending-fields">{{end}}
   {{template "csrf" .}}{{if .Editing}}
   <input type="hidden" name="id" value="{{.Domain.ID}}">{{else}}
   <label>{{tr $.Lang "域名"}}<input name="name" placeholder="example.com" required autocapitalize="none" spellcheck="false"></label>{{end}}
@@ -208,15 +212,43 @@
   <div class="form-actions">
     <button class="primary">{{tr $.Lang "保存域名"}}</button><a href="/domains">{{tr $.Lang "取消"}}</a>
   </div>
+  {{if .Domain.Revoking}}</fieldset>{{end}}
 </form>
 {{else}}
 <p>{{tr $.Lang "需要先保存该域名所属服务商的 DNS 凭据。"}}</p><a href="/credentials?new=1">{{tr $.Lang "配置 DNS 凭据"}} →</a>{{end}}
 {{if .Editing}}
-<form class="danger-zone" method="post" action="/domains/delete" data-confirm="{{tr $.Lang "删除域名及其已发布证书，并移除相关授权？"}}">
-  {{template "csrf" .}}
+<section class="danger-zone">
+  <h3>{{tr $.Lang "证书状态"}} · {{tr $.Lang .Domain.Status}}</h3>
+  {{if .Domain.Revoking}}
+  <p>{{tr $.Lang "证书正在吊销，请等待证书机构确认。"}}</p>
+  {{if .Domain.RevokeAttempts}}<p>{{tr $.Lang "等待重试"}} · {{date .Domain.RevokeRetry}}</p>{{end}}
+  {{else}}
+  <div class="actions bottom-actions">
+    {{if .Domain.Downloadable}}
+      {{template "downloadZIP" (dictDomain . .Domain)}}
+      <form method="post" action="/domains/revoke" data-confirm="{{tr $.Lang "向证书机构提交吊销？提交后将停止分发当前版本并关闭自动续签。"}}">
+        {{template "csrf" .}}
+        <input type="hidden" name="id" value="{{.Domain.ID}}">
+        <input type="hidden" name="version" value="{{.Domain.Version}}">
+        <button class="danger">{{tr $.Lang "吊销证书"}}</button>
+      </form>
+    {{end}}
+    <form method="post" action="/domains/delete" data-confirm="{{tr $.Lang "删除域名及其已发布证书，并移除相关授权？"}}">
+      {{template "csrf" .}}
+      <input type="hidden" name="id" value="{{.Domain.ID}}">
+      <button class="danger">{{tr $.Lang "删除域名"}}</button>
+    </form>
+  </div>
+  {{end}}
+</section>{{end}}{{end}}
+
+{{define "downloadZIP"}}
+<form action="/domains/download" method="post">
+  {{template "csrf" .Page}}
   <input type="hidden" name="id" value="{{.Domain.ID}}">
-  <button class="danger">{{tr $.Lang "删除域名"}}</button>
-</form>{{end}}{{end}}
+  <input type="hidden" name="version" value="{{.Domain.Version}}">
+  <button class="text">{{tr .Page.Lang "下载 ZIP"}}</button>
+</form>{{end}}
 
 {{define "credentialForm"}}
 <h2>{{if .Editing}}{{tr $.Lang "管理 DNS 凭据"}}{{else}}{{tr $.Lang "添加 DNS 凭据"}}{{end}}</h2>
@@ -311,19 +343,102 @@
 
 {{define "clientSetup"}}
 <section class="editor setup">
-  <p>{{tr $.Lang "在 Linux 客户机上运行以下命令。支持 x86_64 和 ARM64。"}}</p>
-  <pre><code>certpost_url='{{.InstallOrigin}}'
-installer=$(mktemp)
-curl -q -fsS --proto '=https' "$certpost_url/downloads/install.sh" -o "$installer" &amp;&amp;
-  sudo sh "$installer" "$certpost_url"
-rm -f "$installer"</code></pre>
-  <p>{{tr $.Lang "编辑 YAML，按域名设置证书路径和同步后的命令。将客户机密钥写入 token 文件。"}}</p>
-  <pre><code>sudoedit /etc/cert-client/config.yaml /etc/cert-client/token</code></pre>
-  <a href="/downloads/config.example.yaml" download>{{tr $.Lang "下载 YAML 示例"}}</a>
+  <p>{{tr $.Lang "在 x86_64 或 ARM64 Linux 客户机上使用 root 执行以下命令。可用 sudo -i 进入 root shell。"}}</p>
+  <h2>{{tr $.Lang "安装依赖"}}</h2>
+  <div class="setup-options">
+    <details open>
+      <summary>Ubuntu / Debian</summary>
+      <pre><code>apt-get update &amp;&amp; apt-get install -y curl ca-certificates</code></pre>
+    </details>
+    <details>
+      <summary>CentOS Stream / RHEL / Rocky Linux / AlmaLinux</summary>
+      <pre><code>dnf install -y ca-certificates /usr/bin/curl</code></pre>
+    </details>
+    <details>
+      <summary>CentOS Linux 7</summary>
+      <p>{{tr $.Lang "CentOS Linux 7 已停止维护。此命令需要可用的软件源。"}}</p>
+      <pre><code>yum install -y curl ca-certificates</code></pre>
+    </details>
+    <details>
+      <summary>Alpine Linux</summary>
+      <pre><code>apk add --no-cache curl ca-certificates</code></pre>
+    </details>
+  </div>
+  <h2>{{tr $.Lang "通过 HTTPS 安装"}}</h2>
+  <pre><code>(
+  set -e
+  certpost_url='{{.InstallOrigin}}'
+  installer=$(mktemp)
+  trap 'rm -f "$installer"' EXIT
+  curl -q -fsS --proto '=https' --location --max-redirs 0 \
+    "$certpost_url/downloads/install.sh" -o "$installer"
+  sh "$installer" "$certpost_url"
+)</code></pre>
   <h2>{{tr $.Lang "首次同步"}}</h2>
-  <pre><code>sudo cert-client sync</code></pre>
+  <p>{{tr $.Lang "编辑 YAML，按域名设置证书路径和同步后的命令。将客户机密钥写入 token 文件。"}}</p>
+  <pre><code>vi /etc/cert-client/config.yaml
+vi /etc/cert-client/token</code></pre>
+  <p>{{tr $.Lang "若升级时保留了现有 JSON 配置，请编辑 config.json。"}}</p>
+  <a href="/downloads/config.example.yaml" download>{{tr $.Lang "下载 YAML 示例"}}</a>
+  <pre><code>/usr/local/bin/cert-client sync</code></pre>
   <h2>{{tr $.Lang "启用每小时同步"}}</h2>
-  <p>{{tr $.Lang "使用 systemd 的主机可在首次同步成功后启用定时器。"}}</p>
-  <pre><code>sudo systemctl enable --now cert-client.timer</code></pre>
-  <p>{{tr $.Lang "无 systemd 的主机可使用 cron 执行首次同步命令。"}}</p>
+  <p>{{tr $.Lang "首次同步成功后，按主机类型启用定时任务。"}}</p>
+  <div class="setup-options">
+    <details open>
+      <summary>systemd (Ubuntu / Debian / CentOS Stream / RHEL)</summary>
+      <pre><code>systemctl enable --now cert-client.timer
+systemctl list-timers cert-client.timer</code></pre>
+    </details>
+    <details>
+      <summary>Alpine Linux (OpenRC)</summary>
+      <pre><code>rc-update add crond default
+rc-service crond start</code></pre>
+    </details>
+    <details>
+      <summary>CentOS Linux 7 (cronie)</summary>
+      <pre><code>yum install -y cronie
+systemctl enable crond
+systemctl start crond</code></pre>
+    </details>
+  </div>
+  <p>{{tr $.Lang "使用 cron 时，运行 crontab -e，把下面一行加入 root 的 crontab。同步后脚本若调用 nginx 或 kubectl，请使用绝对路径或在脚本中设置 PATH。"}}</p>
+  <pre><code>0 * * * * /usr/local/bin/cert-client sync</code></pre>
 </section>{{end}}
+
+{{define "audit"}}
+<nav class="audit-filters" aria-label="{{tr $.Lang "筛选记录"}}">
+  <a class="button" href="/audit" {{if eq .AuditSource ""}}aria-current="true"{{end}}>{{tr $.Lang "全部"}}</a>
+  <a class="button" href="/audit?source=admin" {{if eq .AuditSource "admin"}}aria-current="true"{{end}}>{{tr $.Lang "管理操作"}}</a>
+  <a class="button" href="/audit?source=client" {{if eq .AuditSource "client"}}aria-current="true"{{end}}>{{tr $.Lang "客户端下载"}}</a>
+  <a class="button" href="/audit?source=system" {{if eq .AuditSource "system"}}aria-current="true"{{end}}>{{tr $.Lang "系统"}}</a>
+</nav>
+{{if .AuditEvents}}
+<div class="table-wrap">
+  <table class="audit-table">
+    <thead><tr>
+      <th>{{tr $.Lang "时间（UTC+8）"}}</th>
+      <th>{{tr $.Lang "操作者"}}</th>
+      <th>{{tr $.Lang "操作"}}</th>
+      <th>{{tr $.Lang "对象"}}</th>
+      <th>{{tr $.Lang "来源 IP"}}</th>
+      <th>{{tr $.Lang "结果"}}</th>
+    </tr></thead>
+    <tbody>{{range .AuditEvents}}
+      <tr>
+        <td class="nowrap">{{auditDate .At}}</td>
+        <td>{{if eq .Source "admin"}}{{tr $.Lang "管理员"}}{{else if eq .Source "system"}}{{tr $.Lang "系统"}}{{else}}{{.Actor}}{{end}}</td>
+        <td>{{tr $.Lang (auditAction .Action)}}</td>
+        <td>{{if .Target}}{{.Target}}{{else}}—{{end}}{{if .Version}}<small class="mono">{{.Version}}</small>{{end}}</td>
+        <td class="mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+        <td><span class="pill {{if eq .Result "success"}}ok{{end}}">{{if eq .Result "success"}}{{tr $.Lang "成功"}}{{else}}{{tr $.Lang "失败"}}{{end}}</span></td>
+      </tr>
+    {{end}}</tbody>
+  </table>
+</div>
+{{else}}
+<div class="empty"><h2>{{tr $.Lang "暂无审计记录"}}</h2></div>
+{{end}}
+{{if or .AuditOlder .AuditNext}}<nav class="audit-pagination" aria-label="{{tr $.Lang "审计分页"}}">
+  {{if .AuditOlder}}<a class="button" href="/audit{{if .AuditSource}}?source={{.AuditSource}}{{end}}">{{tr $.Lang "最新记录"}}</a>{{end}}
+  {{if .AuditNext}}<a class="button" href="{{.AuditNext}}">{{tr $.Lang "更早记录"}}</a>{{end}}
+</nav>{{end}}{{end}}

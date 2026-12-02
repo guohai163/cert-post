@@ -125,6 +125,16 @@ func (w *Worker) migrateAccount(legacyEmail string) error {
 	return tx.Commit()
 }
 
+func (w *Worker) contextClient(ctx context.Context) *http.Client {
+	hc := *w.httpClient
+	base := hc.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	hc.Transport = transport{ctx, base}
+	return &hc
+}
+
 func (w *Worker) client(ctx context.Context, email string) (*lego.Client, string, error) {
 	var sealed []byte
 	var a account
@@ -156,13 +166,7 @@ func (w *Worker) client(ctx context.Context, email string) (*lego.Client, string
 			return nil, "", err
 		}
 	}
-	hc := *w.httpClient
-	base := hc.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	hc.Transport = transport{ctx, base}
-	client, err := lego.NewClient(&lego.Config{CADirURL: w.directory, User: &a, UserAgent: "certpanel", HTTPClient: &hc, Certificate: lego.CertificateConfig{KeyType: certcrypto.EC256, Timeout: 2 * time.Minute}})
+	client, err := lego.NewClient(&lego.Config{CADirURL: w.directory, User: &a, UserAgent: "certpanel", HTTPClient: w.contextClient(ctx), Certificate: lego.CertificateConfig{KeyType: certcrypto.EC256, Timeout: 2 * time.Minute}})
 	if err != nil {
 		return nil, "", err
 	}

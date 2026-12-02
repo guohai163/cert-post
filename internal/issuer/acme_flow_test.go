@@ -77,15 +77,16 @@ func (d *flowDNS) has(value string) bool {
 }
 
 type flowCA struct {
-	mu        sync.Mutex
-	dns       *flowDNS
-	t         *testing.T
-	root      *x509.Certificate
-	key       *ecdsa.PrivateKey
-	thumb     string
-	validated map[string]bool
-	issued    []byte
-	orders    int
+	mu          sync.Mutex
+	dns         *flowDNS
+	t           *testing.T
+	root        *x509.Certificate
+	key         *ecdsa.PrivateKey
+	thumb       string
+	validated   map[string]bool
+	issued      []byte
+	orders      int
+	revocations int
 }
 
 func newFlowCA(t *testing.T, d *flowDNS) *flowCA {
@@ -147,7 +148,7 @@ func (ca *flowCA) respond(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch r.URL.Path {
 	case "/dir":
-		return write(wireObject{"newNonce": base + "/nonce", "newAccount": base + "/new-account", "newOrder": base + "/order", "meta": wireObject{"termsOfService": base + "/tos"}})
+		return write(wireObject{"newNonce": base + "/nonce", "newAccount": base + "/new-account", "newOrder": base + "/order", "revokeCert": base + "/revoke", "meta": wireObject{"termsOfService": base + "/tos"}})
 	case "/nonce":
 		w.WriteHeader(200)
 		return nil
@@ -245,6 +246,30 @@ func (ca *flowCA) respond(w http.ResponseWriter, r *http.Request) error {
 		w.Header().Set("Content-Type", "application/pem-certificate-chain")
 		_, err := w.Write(ca.issued)
 		return err
+	case "/revoke":
+		var body struct{ Certificate string }
+		if err := json.Unmarshal(data, &body); err != nil {
+			return err
+		}
+		cert, _ := pem.Decode(ca.issued)
+		if cert == nil || body.Certificate != base64.RawURLEncoding.EncodeToString(cert.Bytes) {
+			return errors.New("revocation requested for the wrong certificate")
+		}
+		protected, err := base64.RawURLEncoding.DecodeString(msg.Protected)
+		if err != nil {
+			return err
+		}
+		var header struct{ Kid string }
+		if err := json.Unmarshal(protected, &header); err != nil || header.Kid != base+"/account/1" {
+			return errors.New("revocation did not use the original issuing account")
+		}
+		ca.revocations++
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		if ca.revocations == 1 {
+			return write(wireObject{"type": "urn:ietf:params:acme:error:unauthorized", "status": 400})
+		}
+		return write(wireObject{"type": "urn:ietf:params:acme:error:alreadyRevoked", "status": 400})
 	default:
 		return fmt.Errorf("unexpected endpoint %s", r.URL.Path)
 	}
@@ -382,6 +407,37 @@ func TestLegoDNSOrderAndCertificatePublication(t *testing.T) {
 	}
 	// A newly installed client can still download the last successful version.
 	newFlowHost(t, s).sync(t, version, 1)
+
+	if _, err := s.DB.Exec(`DELETE FROM jobs WHERE domain_id=1;
+		UPDATE domains SET auto=0,acme_email='other@example.org' WHERE id=1;
+		INSERT INTO certificate_revocations(domain_id,version,requested_at,retry_at)
+		SELECT id,version,unixepoch(),0 FROM domains WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	worker.directory = "https://other-ca.example.test/directory"
+	if done, err := worker.step(t.Context()); err != nil || !done {
+		t.Fatalf("first revocation attempt: %v, %v", done, err)
+	}
+	var pending bool
+	if err := s.DB.QueryRow(`SELECT confirmed_at=0 AND attempts=1 AND retry_at>unixepoch() FROM certificate_revocations`).Scan(&pending); err != nil || !pending {
+		t.Fatal("failed revocation was not scheduled for retry", err)
+	}
+	if _, err := s.DB.Exec("UPDATE certificate_revocations SET retry_at=0"); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := worker.step(t.Context()); err != nil || !done {
+		t.Fatalf("revocation retry: %v, %v", done, err)
+	}
+	var confirmed, removed bool
+	if err := s.DB.QueryRow(`SELECT r.confirmed_at>0,d.bundle IS NULL FROM certificate_revocations r
+		JOIN domains d ON d.id=r.domain_id`).Scan(&confirmed, &removed); err != nil || !confirmed || !removed {
+		t.Fatal("CA-confirmed revocation did not remove the published bundle", err)
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT count(*) FROM audit_events WHERE source='system'
+		AND action='certificates.revoke' AND version=?`, version).Scan(&count); err != nil || count != 2 {
+		t.Fatal("expected a system audit event for each revocation attempt", err)
+	}
 }
 
 func TestACMEAccountsByEmail(t *testing.T) {
