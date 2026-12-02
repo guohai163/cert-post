@@ -8,6 +8,8 @@ require (
 	github.com/go-acme/alidns-20150109/v4 v4.6.1
 	github.com/go-acme/lego/v4 v4.28.1
 	github.com/mattn/go-sqlite3 v1.14.32
+	golang.org/x/text v0.30.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
@@ -28,7 +30,6 @@ require (
 	golang.org/x/net v0.46.0 // indirect
 	golang.org/x/sync v0.17.0 // indirect
 	golang.org/x/sys v0.37.0 // indirect
-	golang.org/x/text v0.30.0 // indirect
 	golang.org/x/tools v0.37.0 // indirect
 	gopkg.in/ini.v1 v1.67.0 // indirect
 )

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,42 +18,6 @@ import (
 
 	"certpanel/internal/protocol"
 )
-
-type config struct {
-	ServerURL     string   `json:"server_url"`
-	TokenFile     string   `json:"token_file"`
-	OutputDir     string   `json:"output_dir"`
-	ReloadCommand []string `json:"reload_command"`
-}
-
-func readConfig(path string) (config, error) {
-	var cfg config
-	file, err := os.Open(path)
-	if err != nil {
-		return cfg, err
-	}
-	defer file.Close()
-	dec := json.NewDecoder(file)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("读取客户端配置失败: %w", err)
-	}
-	if dec.Decode(new(any)) != io.EOF {
-		return cfg, errors.New("配置文件必须为单个 JSON 对象")
-	}
-	u, err := url.Parse(cfg.ServerURL)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return cfg, errors.New("server_url 必须是 HTTPS 地址")
-	}
-	cfg.ServerURL = strings.TrimRight(cfg.ServerURL, "/")
-	if !filepath.IsAbs(cfg.OutputDir) || !filepath.IsAbs(cfg.TokenFile) {
-		return cfg, errors.New("output_dir 和 token_file 必须为绝对路径")
-	}
-	if len(cfg.ReloadCommand) > 0 && !filepath.IsAbs(cfg.ReloadCommand[0]) {
-		return cfg, errors.New("reload_command 第一项必须为可执行文件的绝对路径")
-	}
-	return cfg, nil
-}
 
 func isDigest(s string) bool {
 	if len(s) != 64 || strings.ToLower(s) != s {
@@ -148,6 +111,7 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 	}
 
 	var updates []release
+	var links []fileLink
 	seen := make(map[string]bool)
 	for _, c := range list.Certificates {
 		canonical, err := protocol.NormalizeDomain(c.Domain)
@@ -160,6 +124,11 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("读取 %s 当前版本失败: %w", c.Domain, err)
 		}
+		newLinks, err := deploymentLinks(cfg.Deployments[c.Domain], domainDir)
+		if err != nil {
+			return err
+		}
+		links = append(links, newLinks...)
 		if current == c.Version {
 			continue
 		}
@@ -183,7 +152,8 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 	// Record reload intent before any link is switched. A process restart or
 	// unsuccessful command will retry the reload after the next complete sync.
 	marker := filepath.Join(cfg.OutputDir, ".reload-pending")
-	if len(cfg.ReloadCommand) > 0 && len(updates) > 0 {
+	command := cfg.hook()
+	if len(command) > 0 && (len(updates) > 0 || len(links) > 0) {
 		if err := os.WriteFile(marker, []byte("pending\n"), 0600); err != nil {
 			return err
 		}
@@ -196,7 +166,12 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 			return err
 		}
 	}
-	if len(cfg.ReloadCommand) == 0 {
+	for _, link := range links {
+		if err := link.install(); err != nil {
+			return fmt.Errorf("部署证书到 %s 失败: %w", link.path, err)
+		}
+	}
+	if len(command) == 0 {
 		return nil
 	}
 	if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
@@ -206,7 +181,21 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 	}
 	cmdCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if err := exec.CommandContext(cmdCtx, cfg.ReloadCommand[0], cfg.ReloadCommand[1:]...).Run(); err != nil {
+	cmd := exec.CommandContext(cmdCtx, command[0], command[1:]...)
+	// A shell hook can start subprocesses. Cancel the group before releasing the sync lock.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		if cmdCtx.Err() != nil {
+			err = cmdCtx.Err()
+		}
 		return fmt.Errorf("重载失败，下次同步将重试: %w", err)
 	}
 	if err := os.Remove(marker); err != nil {

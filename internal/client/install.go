@@ -78,17 +78,59 @@ func stage(domainDir string, b protocol.Bundle) error {
 }
 
 func (r release) activate() error {
-	tmp, err := os.MkdirTemp(r.dir, ".switch-")
+	return replaceLink(filepath.Join(r.dir, "current"), r.version)
+}
+
+type fileLink struct {
+	path, target string
+}
+
+func deploymentLinks(deploy deployment, domainDir string) ([]fileLink, error) {
+	var links []fileLink
+	for _, file := range deploy.files() {
+		if file.path == "" {
+			continue
+		}
+		path := filepath.Clean(file.path)
+		target := filepath.Join(domainDir, "current", file.name)
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return nil, err
+		case info.Mode()&os.ModeSymlink != 0:
+			current, err := os.Readlink(path)
+			if err != nil {
+				return nil, err
+			}
+			if current == target {
+				continue
+			}
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("证书部署路径不是文件: %s", path)
+		}
+		links = append(links, fileLink{path, target})
+	}
+	return links, nil
+}
+
+func (l fileLink) install() error {
+	return replaceLink(l.path, l.target)
+}
+
+func replaceLink(path, target string) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.MkdirTemp(dir, ".switch-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
 	link := filepath.Join(tmp, "link")
-	if err := os.Symlink(r.version, link); err != nil {
+	if err := os.Symlink(target, link); err != nil {
 		return err
 	}
-	if err := os.Rename(link, filepath.Join(r.dir, "current")); err != nil {
+	if err := os.Rename(link, path); err != nil {
 		return err
 	}
-	return syncDir(r.dir)
+	return syncDir(dir)
 }

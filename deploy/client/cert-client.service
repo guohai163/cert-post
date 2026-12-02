@@ -5,7 +5,7 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/cert-client sync -config /etc/cert-client/config.json
+ExecStart=/usr/local/bin/cert-client sync
 StateDirectory=cert-client
 StateDirectoryMode=0700
 UMask=0077

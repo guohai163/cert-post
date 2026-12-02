@@ -1,0 +1,229 @@
+package admin
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+
+	"golang.org/x/text/language"
+)
+
+const languageCookie = "__Host-cert-language"
+
+var languages = language.NewMatcher([]language.Tag{language.SimplifiedChinese, language.English})
+
+func supportedLang(lang string) bool {
+	return lang == "zh-CN" || lang == "en"
+}
+
+func requestLang(r *http.Request) string {
+	if r.Method == http.MethodGet {
+		if lang := r.URL.Query().Get("lang"); supportedLang(lang) {
+			return lang
+		}
+	}
+	if c, err := r.Cookie(languageCookie); err == nil && supportedLang(c.Value) {
+		return c.Value
+	}
+	if _, index := language.MatchStrings(languages, r.Header.Get("Accept-Language")); index == 1 {
+		return "en"
+	}
+	return "zh-CN"
+}
+
+func translate(lang, text string, args ...any) string {
+	if lang == "en" {
+		if english, ok := englishText[text]; ok {
+			text = english
+		} else if names, ok := strings.CutPrefix(text, "请先为以下域名更换凭据："); ok {
+			text = "Change the credentials for these domains first: " + strings.ReplaceAll(names, "、", ", ")
+		}
+	}
+	if len(args) > 0 {
+		return fmt.Sprintf(text, args...)
+	}
+	return text
+}
+
+func translateResult(lang, result string) string {
+	if lang == "en" {
+		if last := strings.LastIndex(result, "，"); last >= 0 {
+			reason, retry := result[:last], result[last+len("，"):]
+			if date, ok := strings.CutSuffix(retry, " 重试"); ok {
+				return translate(lang, reason) + " · " + translate(lang, "%s 重试", date)
+			}
+		}
+	}
+	return translate(lang, result)
+}
+
+var englishText = map[string]string{
+	"管理员登录": "Administrator sign-in",
+	"使用部署时配置的管理密钥进入控制台。": "Use the admin key configured on the server to sign in.",
+	"管理密钥":         "Admin key",
+	"登录控制台":        "Sign in",
+	"操作未完成":        "Action failed",
+	"返回列表":         "Back to list",
+	"跳转到内容":        "Skip to content",
+	"管理导航":         "Admin navigation",
+	"域名与证书":        "Domains & certificates",
+	"DNS 凭据":       "DNS credentials",
+	"客户机":          "Clients",
+	"管理员":          "Administrator",
+	"退出":           "Sign out",
+	"控制台":          "Workspace",
+	"添加域名":         "Add domain",
+	"添加凭据":         "Add credential",
+	"创建客户机":        "Create client",
+	"保存 %s 的客户机密钥": "Save the client key for %s",
+	"此密钥仅展示一次，请保存至客户机的密钥文件。": "Copy this key to the token file on the client. It is shown once.",
+	"证书统计":         "Certificate summary",
+	"托管域名":         "Managed domains",
+	"有效证书":         "Valid certificates",
+	"签发队列":         "Issuance queue",
+	"证书列表":         "Certificates",
+	"域名与覆盖范围":      "Domain and coverage",
+	"证书状态":         "Certificate status",
+	"续签计划":         "Renewal",
+	"最近签发":         "Last issuance",
+	"操作":           "Actions",
+	"有效":           "Valid",
+	"已过期":          "Expired",
+	"待签发":          "Pending issuance",
+	"已吊销":          "Revoked",
+	"到期":           "Expires",
+	"配置 ACME 联系邮箱": "Set ACME contact email",
+	"自动续签":         "Automatic renewal",
+	"等待首次签发":       "Awaiting first issuance",
+	"手动签发":         "Manual issuance",
+	"签发中":          "Issuing",
+	"已排队":          "Queued",
+	"管理 %s":        "Manage %s",
+	"管理":           "Manage",
+	"签发":           "Issue",
+	"暂无托管域名":       "No managed domains",
+	"添加域名并选择 DNS 凭据，即可申请根域名和泛域名证书。": "Add a domain and select a DNS credential to issue an apex and wildcard certificate.",
+	"添加第一个域名": "Add your first domain",
+	"先添加 DNS 凭据，再绑定要签发证书的域名。": "Add a DNS credential, then link the domain you want to issue a certificate for.",
+	"配置 DNS 凭据":   "Set up DNS credentials",
+	"已保存的 DNS 凭据": "Saved DNS credentials",
+	"凭据名称":        "Credential name",
+	"服务商":         "Provider",
+	"绑定域名":        "Linked domains",
+	"阿里云 DNS":     "Alibaba Cloud DNS",
+	"暂无 DNS 凭据":   "No DNS credentials",
+	"添加服务商凭据，用于在域名验证期间管理 TXT 记录。": "Add a provider credential to manage TXT records for domain validation.",
+	"添加第一份凭据": "Add your first credential",
+	"客户机授权":   "Client access",
+	"可拉取的证书":  "Available certificates",
+	"密钥状态":    "Key status",
+	"到期时间":    "Expiration",
+	"尚未授权":    "No grants",
+	"暂无客户机":   "No clients",
+	"为部署证书的主机分配密钥，并选择它可以拉取的域名。": "Create a key for a host and select the domains it can sync.",
+	"创建第一台客户机": "Create your first client",
+	"域名":       "Domain",
+	"每张证书同时覆盖此域名及其一级通配符。": "Each certificate covers this domain and its first-level wildcard.",
+	"ACME 联系邮箱": "ACME contact email",
+	"选择已保存的凭据":  "Select a saved credential",
+	"自动签发并提前续签": "Issue and renew automatically",
+	"保存域名":      "Save domain",
+	"取消":        "Cancel",
+	"需要先保存该域名所属服务商的 DNS 凭据。": "Add a DNS credential for this domain's provider first.",
+	"删除域名及其已发布证书，并移除相关授权？":   "Delete this domain, its published certificate, and all related grants?",
+	"删除域名":      "Delete domain",
+	"管理 DNS 凭据": "Manage DNS credential",
+	"添加 DNS 凭据": "Add DNS credential",
+	"例如，生产域名":   "e.g. production domains",
+	"DNS 服务商":   "DNS provider",
+	"保留密钥字段为空可仅更新凭据名称。":                      "Leave the secret fields blank to keep the saved credentials.",
+	"Token 需具有目标域的 Zone Read 和 DNS Edit 权限。": "The token requires Zone Read and DNS Edit permissions for the target zone.",
+	"保存凭据":         "Save credential",
+	"删除这份 DNS 凭据？": "Delete this DNS credential?",
+	"删除凭据":         "Delete credential",
+	"密钥有效期":        "Key lifetime",
+	"3 个月":         "3 months",
+	"6 个月":         "6 months",
+	"9 个月":         "9 months",
+	"12 个月":        "12 months",
+	"管理客户机":        "Manage client",
+	"客户机名称":        "Client name",
+	"例如，web-01":    "e.g. web-01",
+	"允许拉取的证书":      "Allowed certificates",
+	"暂无域名。可先创建客户机，添加域名后再授权。": "No domains yet. You can create the client and grant access after adding domains.",
+	"保存授权":                                    "Save access",
+	"创建并生成密钥":                                 "Create and generate key",
+	"客户机密钥":                                   "Client key",
+	"重发后旧密钥立即失效，继续？":                          "Issue a new key and invalidate the old one immediately?",
+	"重发密钥":                                    "Rotate key",
+	"立即吊销该客户机的密钥？":                            "Revoke this client's key immediately?",
+	"吊销密钥":                                    "Revoke key",
+	"删除这台客户机及其全部授权？":                          "Delete this client and all its grants?",
+	"删除客户机":                                   "Delete client",
+	"设置已保存":                                   "Settings saved",
+	"记录已删除":                                   "Record deleted",
+	"签发任务已进入队列":                               "Issuance job queued",
+	"客户机密钥已吊销":                                "Client key revoked",
+	"已签发新的客户机密钥":                              "New client key issued",
+	"操作未完成，请重试并检查服务状态。":                       "The action failed. Retry and check the service status.",
+	"找不到该记录，请刷新列表。":                           "Record not found. Refresh the list.",
+	"记录编号无效。":                                 "Invalid record ID.",
+	"名称必须为 1 至 100 个字符。":                      "Names must contain 1 to 100 characters.",
+	"名称或域名已存在，请检查列表。":                         "The name or domain already exists.",
+	"关联记录无效或正在使用，请刷新后重试。":                     "A related record is invalid or in use. Refresh and try again.",
+	"未知凭据操作。":                                 "Unknown credential action.",
+	"请选择支持的 DNS 服务商。":                         "Select a supported DNS provider.",
+	"凭据的服务商无法更改，请新建凭据。":                       "Create a new credential to use a different provider.",
+	"请填写 Cloudflare API Token。":               "Enter a Cloudflare API token.",
+	"请同时填写 AccessKey ID 和 AccessKey Secret。":  "Enter both the AccessKey ID and AccessKey Secret.",
+	"请先为该域名配置 ACME 联系邮箱。":                     "Set an ACME contact email for this domain first.",
+	"该域名正在签发，请等待任务完成后再删除。":                    "Wait for the issuance job to finish before deleting this domain.",
+	"未知域名操作。":                                 "Unknown domain action.",
+	"请选择 DNS 凭据。":                             "Select a DNS credential.",
+	"请输入有效域名，例如 example.com 或 *.example.com。": "Enter a valid domain such as example.com or *.example.com.",
+	"请输入有效的 ACME 联系邮箱。":                       "Enter a valid ACME contact email.",
+	"未知客户机操作。":                                "Unknown client action.",
+	"请选择有效期限。":                                "Select a key lifetime.",
+	"请选择 3、6、9 或 12 个月。":                      "Select 3, 6, 9, or 12 months.",
+	"授权的域名无效。":                                "Invalid domain grant.",
+	"不支持此请求方式":                                "Method not allowed",
+	"表单无效或过大":                                 "Invalid or oversized form",
+	"跨站请求被拒绝":                                 "Cross-site request denied",
+	"请重新登录":                                   "Sign in again",
+	"表单校验失败，请刷新后重试":                           "Form validation failed. Refresh and try again.",
+	"无法创建登录表单":                                "Could not create the sign-in form",
+	"登录表单已失效，请刷新后重试":                          "The sign-in form has expired. Refresh and try again.",
+	"登录尝试过多，请在十分钟后重试。":                        "Too many sign-in attempts. Try again in ten minutes.",
+	"管理密钥不正确。":                                "Incorrect admin key.",
+	"无法创建会话":                                  "Could not create a session",
+	"管理页面渲染失败":                                "Could not render the admin page",
+	"签发成功":                                    "Certificate issued",
+	"%s 重试":                                   "Retry at %s",
+	"签发结果的证书、域名、证书链或私钥校验失败":                   "Validation failed for the issued certificate, domain, chain, or private key",
+	"DNS 验证记录传播超时，请检查权威 DNS":                  "DNS validation timed out. Check authoritative DNS.",
+	"写入 DNS 验证记录失败，请检查凭据权限与域名绑定":              "Could not create the DNS validation record. Check credential permissions and domain binding.",
+	"证书机构签发限额已触发":                             "The certificate authority rate limit was reached",
+	"域名 CAA 记录不允许签发":                          "The domain's CAA record blocks issuance",
+	"ACME 订单验证或签发失败，请检查域名解析及 CA 可用性":          "ACME order validation or issuance failed. Check DNS and CA availability.",
+	"清理上次 DNS 验证记录失败，请检查 DNS 权限":              "Could not clean up the previous DNS validation record. Check DNS permissions.",
+	"DNS 凭据无效，请重新配置":                          "Invalid DNS credential. Update its configuration.",
+	"ACME 账户注册或连接失败，请检查 CA 地址和联系邮箱":           "ACME registration or connection failed. Check the CA URL and contact email.",
+	"DNS-01 配置无效":                             "Invalid DNS-01 configuration",
+	"无法读取之前的证书":                               "Could not read the previous certificate",
+	"DNS 验证记录清理失败，请检查 DNS 权限":                 "Could not clean up the DNS validation record. Check DNS permissions.",
+	"证书机构返回无效 PEM":                            "The certificate authority returned invalid PEM",
+	"证书机构返回无效证书":                              "The certificate authority returned an invalid certificate",
+	"语言":                                      "Language",
+	"外观":                                      "Appearance",
+	"跟随系统":                                    "System",
+	"浅色":                                      "Light",
+	"深色":                                      "Dark",
+	"安装客户端":                                   "Install client",
+	"在 Linux 客户机上运行以下命令。支持 x86_64 和 ARM64。":   "Run these commands on the Linux client. Supports x86_64 and ARM64.",
+	"编辑 YAML，按域名设置证书路径和同步后的命令。将客户机密钥写入 token 文件。": "Edit the YAML to configure certificate paths and a post-sync command. Save the client key in the token file.",
+	"下载 YAML 示例": "Download YAML example",
+	"首次同步":       "First sync",
+	"启用每小时同步":    "Enable hourly sync",
+	"无 systemd 的主机可使用 cron 执行首次同步命令。": "On hosts without systemd, schedule the sync command with cron.",
+	"使用 systemd 的主机可在首次同步成功后启用定时器。":   "On hosts with systemd, enable the timer after the initial sync succeeds.",
+}

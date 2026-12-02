@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	clientdeploy "certpanel/deploy/client"
 	"certpanel/internal/admin"
 	"certpanel/internal/api"
 	"certpanel/internal/issuer"
@@ -45,6 +46,7 @@ func router(s *store.Store, management http.Handler) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.Handle("/api/", api.New(s))
+	mux.Handle("/downloads/", clientdeploy.Downloads(setting("CLIENT_DOWNLOAD_DIR", "build")))
 	mux.Handle("/", management)
 	return mux
 }

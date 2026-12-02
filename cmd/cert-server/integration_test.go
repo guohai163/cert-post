@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -126,6 +127,14 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 	}
 	defer s.DB.Close()
 	key := strings.Repeat("k", 64)
+	binaryDir := filepath.Join(dir, "downloads")
+	if err := os.Mkdir(binaryDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLIENT_DOWNLOAD_DIR", binaryDir)
+	if err := os.WriteFile(filepath.Join(binaryDir, "cert-client-linux-arm64"), []byte("client artifact"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	adminUI, err := admin.New(s, key)
 	if err != nil {
 		t.Fatal(err)
@@ -145,6 +154,12 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 	}
 	b := browser{&http.Client{Transport: tr, Jar: jar}, ts.URL}
 
+	if installer := b.page(t, "/downloads/install.sh", nil); !strings.Contains(installer, "#!/bin/sh") {
+		t.Fatal("missing public installer")
+	}
+	if bundle := b.page(t, "/downloads/cert-client-linux-arm64", nil); bundle != "client artifact" {
+		t.Fatal("wrong public client artifact")
+	}
 	const csrfField = `name="csrf" value="([0-9a-f]{64})"`
 	loginCSRF := formValue(t, b.page(t, "/login", nil), csrfField)
 	mainPage := b.page(t, "/login", url.Values{"csrf": {loginCSRF}, "key": {key}})
@@ -191,17 +206,25 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 		}
 	}
 	tokenPath := filepath.Join(dir, "token")
-	configPath := filepath.Join(dir, "client.json")
+	configPath := filepath.Join(dir, "client.yaml")
 	out := filepath.Join(dir, "certs")
 	reloads := filepath.Join(dir, "reload-count")
-	cfg, err := json.Marshal(map[string]any{"server_url": b.base, "token_file": tokenPath, "output_dir": out, "reload_command": []string{"/bin/sh", "-c", `echo reload >> "$1"`, "reload", reloads}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	certPath := filepath.Join(dir, "exported-cert.pem")
+	keyPath := filepath.Join(dir, "exported-key.pem")
+	cfg := fmt.Sprintf(`server_url: %q
+token_file: %q
+output_dir: %q
+deployments:
+  example.test:
+    fullchain: %q
+    privkey: %q
+post_sync: |
+  test -s %q && test -s %q && echo reload >> %q
+`, b.base, tokenPath, out, certPath, keyPath, certPath, keyPath, reloads)
 	if err = os.WriteFile(tokenPath, []byte(token), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(configPath, cfg, 0600); err != nil {
+	if err = os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	for version := 1; version <= 2; version++ {
@@ -214,10 +237,31 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 		if err != nil || string(privateKey) != bundle.Privkey {
 			t.Fatal("client key does not match published version")
 		}
+		for path, expected := range map[string]string{certPath: bundle.Fullchain, keyPath: bundle.Privkey} {
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != expected {
+				t.Fatalf("incorrect certificate deployment %s: %v", path, err)
+			}
+		}
 		count, err := os.ReadFile(reloads)
 		if err != nil || strings.Count(string(count), "reload\n") != version {
 			t.Fatal("local reload did not run once per update")
 		}
+	}
+	if err := client.Sync(context.Background(), configPath); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := os.ReadFile(reloads); err != nil || string(count) != "reload\nreload\n" {
+		t.Fatal("unchanged sync ran the hook")
+	}
+	if err := os.Remove(certPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Sync(context.Background(), configPath); err != nil {
+		t.Fatal(err)
+	}
+	if count, err := os.ReadFile(reloads); err != nil || string(count) != "reload\nreload\nreload\n" {
+		t.Fatal("repairing a deployment link did not run the hook")
 	}
 	assertHTTP(other, path, 404)
 	clientIDString := strconv.FormatInt(clientID, 10)

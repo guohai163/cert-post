@@ -205,3 +205,21 @@ func TestProxySourceIP(t *testing.T) {
 		t.Fatal("ignored trusted proxy")
 	}
 }
+
+func TestClientSetupAndLanguagePreference(t *testing.T) {
+	_, b := setup(t)
+	if page := b.request("GET", "/login?lang=en", nil, 200); !strings.Contains(page, `<html lang="en">`) ||
+		!strings.Contains(page, "Administrator sign-in") {
+		t.Fatal("English sign-in page is missing")
+	}
+	b.authenticate()
+	if page := b.request("GET", "/clients?setup=1", nil, 200); !strings.Contains(page, "Install client") ||
+		!strings.Contains(page, "https://panel.test") || !strings.Contains(page, "/downloads/config.example.yaml") {
+		t.Fatal("client setup page is missing the English installation instructions")
+	}
+	b.request("GET", "/clients?setup=1&lang=zh-CN", nil, 200)
+	if page := b.request("GET", "/clients", nil, 200); !strings.Contains(page, `<html lang="zh-CN">`) ||
+		!strings.Contains(page, "安装客户端") {
+		t.Fatal("language preference was not saved")
+	}
+}

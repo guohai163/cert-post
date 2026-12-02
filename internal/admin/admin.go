@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -19,11 +20,12 @@ import (
 	"certpanel/internal/store"
 )
 
-//go:embed templates.html panel.css panel.js certpost-icon.png certpost-icon.svg
+//go:embed templates.html panel.css panel.js theme-init.js certpost-icon.png certpost-icon.svg
 var assets embed.FS
 
 var publicAssetTypes = map[string]string{
 	"/panel.css":         "text/css; charset=utf-8",
+	"/theme-init.js":     "text/javascript; charset=utf-8",
 	"/panel.js":          "text/javascript; charset=utf-8",
 	"/certpost-icon.png": "image/png",
 	"/certpost-icon.svg": "image/svg+xml",
@@ -66,7 +68,7 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 	if utf8.RuneCountInString(adminKey) < 64 {
 		return nil, errors.New("管理员密钥至少需要 64 个字符")
 	}
-	views, err := template.New("panel").Funcs(template.FuncMap{"date": formatDate}).ParseFS(assets, "templates.html")
+	views, err := template.New("panel").Funcs(template.FuncMap{"date": formatDate, "tr": translate, "result": translateResult}).ParseFS(assets, "templates.html")
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +108,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if contentType, ok := publicAssetTypes[path]; ok {
 		if r.Method != http.MethodGet {
-			http.Error(w, "不支持此请求方式", 405)
+			http.Error(w, translate(requestLang(r), "不支持此请求方式"), 405)
 			return
 		}
 		data, _ := assets.ReadFile(path[1:])
@@ -114,18 +116,23 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
+	if r.Method == http.MethodGet {
+		if lang := r.URL.Query().Get("lang"); supportedLang(lang) {
+			cookie(w, languageCookie, lang, 365*24*60*60)
+		}
+	}
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, "表单无效或过大", 400)
+			http.Error(w, translate(requestLang(r), "表单无效或过大"), 400)
 			return
 		}
 		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			http.Error(w, "跨站请求被拒绝", 403)
+			http.Error(w, translate(requestLang(r), "跨站请求被拒绝"), 403)
 			return
 		}
 	} else if r.Method != http.MethodGet {
-		http.Error(w, "不支持此请求方式", 405)
+		http.Error(w, translate(requestLang(r), "不支持此请求方式"), 405)
 		return
 	}
 	if path == "/login" {
@@ -143,13 +150,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
 			http.Redirect(w, r, "/login", 303)
 		} else {
-			http.Error(w, "请重新登录", 401)
+			http.Error(w, translate(requestLang(r), "请重新登录"), 401)
 		}
 		return
 	}
 	if r.Method == http.MethodPost {
 		if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(current.csrf)) != 1 {
-			http.Error(w, "表单校验失败，请刷新后重试", 403)
+			http.Error(w, translate(requestLang(r), "表单校验失败，请刷新后重试"), 403)
 			return
 		}
 		if path == "/logout" {
@@ -193,16 +200,16 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		csrf, err := store.NewToken()
 		if err != nil {
-			http.Error(w, "无法创建登录表单", 500)
+			http.Error(w, translate(requestLang(r), "无法创建登录表单"), 500)
 			return
 		}
 		cookie(w, loginCookie, csrf, 600)
-		s.render(w, 200, "login", view{CSRF: csrf, Title: "管理员登录"})
+		s.render(w, r, 200, "login", view{CSRF: csrf, Title: "管理员登录"})
 		return
 	}
 	c, err := r.Cookie(loginCookie)
 	if err != nil || len(c.Value) != 64 || subtle.ConstantTimeCompare([]byte(c.Value), []byte(r.PostForm.Get("csrf"))) != 1 {
-		http.Error(w, "登录表单已失效，请刷新后重试", 403)
+		http.Error(w, translate(requestLang(r), "登录表单已失效，请刷新后重试"), 403)
 		return
 	}
 	now := time.Now()
@@ -228,7 +235,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	if lim.n >= 8 || (lim.n == 0 && len(s.attempts) >= 10000) {
 		s.mu.Unlock()
 		w.Header().Set("Retry-After", "600")
-		s.render(w, 429, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "登录尝试过多，请在十分钟后重试。"})
+		s.render(w, r, 429, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "登录尝试过多，请在十分钟后重试。"})
 		return
 	}
 	input := sha256.Sum256([]byte(r.PostForm.Get("key")))
@@ -236,7 +243,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		lim.n++
 		s.attempts[ip] = lim
 		s.mu.Unlock()
-		s.render(w, 401, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "管理密钥不正确。"})
+		s.render(w, r, 401, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "管理密钥不正确。"})
 		return
 	}
 	delete(s.attempts, ip)
@@ -244,13 +251,13 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	id, err := store.NewToken()
 	if err != nil {
 		s.mu.Unlock()
-		http.Error(w, "无法创建会话", 500)
+		http.Error(w, translate(requestLang(r), "无法创建会话"), 500)
 		return
 	}
 	csrf, err := store.NewToken()
 	if err != nil {
 		s.mu.Unlock()
-		http.Error(w, "无法创建会话", 500)
+		http.Error(w, translate(requestLang(r), "无法创建会话"), 500)
 		return
 	}
 	s.sessions[id] = session{csrf: csrf, expires: now.Add(8 * time.Hour)}
@@ -260,10 +267,22 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/domains", 303)
 }
 
-func (s *server) render(w http.ResponseWriter, status int, name string, v view) {
+func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, v view) {
+	v.Lang = requestLang(r)
+	path := r.URL.Path
+	query := r.URL.Query()
+	if name == "error" {
+		path = "/" + v.Section
+		query = url.Values{}
+	}
+	query.Del("receipt")
+	query.Set("lang", "zh-CN")
+	v.ChineseURL = (&url.URL{Path: path, RawQuery: query.Encode()}).String()
+	query.Set("lang", "en")
+	v.EnglishURL = (&url.URL{Path: path, RawQuery: query.Encode()}).String()
 	var b bytes.Buffer
 	if err := s.views.ExecuteTemplate(&b, name, v); err != nil {
-		http.Error(w, "管理页面渲染失败", 500)
+		http.Error(w, translate(requestLang(r), "管理页面渲染失败"), 500)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

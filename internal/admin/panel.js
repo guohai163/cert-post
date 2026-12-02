@@ -15,3 +15,17 @@ for (const form of document.querySelectorAll("form[data-confirm]")) {
     if (!window.confirm(form.dataset.confirm)) event.preventDefault();
   });
 }
+
+const theme = document.getElementById("theme");
+if (theme) {
+  theme.value = themePreference();
+  theme.addEventListener("change", () => {
+    applyTheme(theme.value);
+    try {
+      localStorage.setItem(themeStorageKey, theme.value);
+    } catch {
+      // Continue applying theme changes for the current page.
+    }
+  });
+  systemDark.addEventListener("change", () => applyTheme(theme.value));
+}

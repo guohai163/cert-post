@@ -2,7 +2,7 @@
 
 # 证驿 CertPost
 
-单机部署的中文证书管理后台，使用 Go、SQLite 和 ACME DNS-01。服务端为每个域名签发根域名和泛域名共用的一张证书。Linux 客户机通过同一 HTTPS 站点拉取获授权的证书和私钥。
+单机部署的证书管理后台，使用 Go、SQLite 和 ACME DNS-01。服务端为每个域名签发根域名和泛域名共用的一张证书。Linux 客户机通过同一 HTTPS 站点拉取获授权的证书和私钥。
 
 ## 部署服务端
 
@@ -32,7 +32,7 @@ docker compose ps
 curl --fail --silent --show-error http://127.0.0.1:8080/healthz
 ```
 
-健康检查成功返回 HTTP 204。使用浏览器打开反向代理的 HTTPS 地址，输入 `secrets/admin_key` 的内容。会话有效期为 8 小时。更换管理员密钥后执行 `docker compose up -d --force-recreate server`，当前会话随进程重启失效。保管好原部署主密钥，恢复旧数据需要使用同一把主密钥。
+健康检查成功返回 HTTP 204。使用浏览器打开反向代理的 HTTPS 地址，输入 `secrets/admin_key` 的内容。顶部可切换简体中文和 English，以及浅色、深色或跟随系统。会话有效期为 8 小时。更换管理员密钥后执行 `docker compose up -d --force-recreate server`，当前会话随进程重启失效。保管好原部署主密钥，恢复旧数据需要使用同一把主密钥。
 
 登录限速默认按直接连接的来源地址计算。如需区分反向代理后的访问者，将 `TRUSTED_PROXY_CIDRS` 设置为服务端实际看到的代理来源 IP 的 /32 或 /128，并让代理覆盖 `X-Real-IP`。容器看到的宿主机来源地址可能是 Docker 网桥网关。
 
@@ -54,33 +54,59 @@ HTTP_PORT=8081 ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/direc
 
 Staging 会实际修改测试域名的 DNS TXT 记录。签出的证书使用测试 CA，公众浏览器会提示不受信任。正式部署使用 Compose 默认的生产 CA 地址。
 
-## 安装 Linux 客户机
+## 使用 HTTPS 安装 Linux 客户机
 
-在构建机执行 `make clients` 生成两个静态二进制，或用 Docker 的 clients 构建目标导出。
+服务端镜像包含 Linux x86_64 和 ARM64 的静态客户端。打开后台的 **客户机 → 安装客户端**，复制对应站点的安装命令，也可以在 Linux 客户机上直接执行下面的命令。将地址替换为服务端的 HTTPS 站点。
 
 ```sh
-docker build --target clients --output type=local,dest=build .
+certpost_url='https://certs.example.com'
+installer=$(mktemp)
+curl -q -fsS --proto '=https' "$certpost_url/downloads/install.sh" -o "$installer" &&
+  sudo sh "$installer" "$certpost_url"
+rm -f "$installer"
 ```
 
-将目标架构的二进制、配置示例和 systemd 单元复制到客户机。以下为 amd64 安装步骤，arm64 使用 `cert-client-linux-arm64`。配置文件中的 `server_url` 填管理站点的 HTTPS 地址，`token` 文件写入该机器的一次性密钥。
+安装脚本根据客户端架构下载二进制，生成 `/etc/cert-client/config.yaml`，并在运行 systemd 的主机上安装服务和定时器。重复安装会保留已有配置和 token 文件。把后台生成的客户机密钥写入 `/etc/cert-client/token`，编辑配置后执行首次同步。
 
 ```sh
-sudo install -m 0755 build/cert-client-linux-amd64 /usr/local/bin/cert-client
-sudo install -d -m 0700 /etc/cert-client
-sudo install -m 0600 deploy/client/config.example.json /etc/cert-client/config.json
-sudo install -m 0600 /dev/null /etc/cert-client/token
-sudoedit /etc/cert-client/config.json /etc/cert-client/token
-sudo /usr/local/bin/cert-client sync -config /etc/cert-client/config.json
-sudo install -m 0644 deploy/client/cert-client.service deploy/client/cert-client.timer /etc/systemd/system/
-sudo systemctl daemon-reload
+sudoedit /etc/cert-client/config.yaml /etc/cert-client/token
+sudo cert-client sync
 sudo systemctl enable --now cert-client.timer
 ```
 
-默认输出目录为 `/var/lib/cert-client`，服务可以引用 `/var/lib/cert-client/example.com/current/fullchain.pem` 和同目录的 `privkey.pem`。[Nginx 引用示例](deploy/client/nginx-certificate.conf)
+systemd 定时器每小时同步一次，可以用 `journalctl -u cert-client.service` 查看日志。没有 systemd 时，可把 `0 * * * * /usr/local/bin/cert-client sync` 加到 root 的 crontab 中。已有的 `/etc/cert-client/config.json` 和 `reload_command` 仍可用。两种默认配置同时存在时优先使用 YAML，也可用 `cert-client sync -config /绝对路径` 显式选择。
 
-`reload_command` 是本机可执行文件及参数组成的 JSON 数组。留空或删除该字段即可只同步文件。配置 Nginx 时，可先留空并手动同步，安装 Nginx 配置、执行 `nginx -t` 和首次加载后，再填写 `["/usr/bin/systemctl","reload","nginx"]`。如需改变 systemd 下的输出目录，请预先创建该目录，并为服务添加 `ReadWritePaths=/实际目录`。
+### 设置证书路径和同步后脚本
 
-定时器每小时触发一次。执行 `journalctl -u cert-client.service` 查看同步和重载错误。新版本会写入独立目录，全部下载并校验后逐域切换 `current`，最后只执行一次重载。旧版本文件继续保存在本机，可由部署方按保留期清理。吊销客户机仅阻止后续下载。
+默认证书及私钥位于 `/var/lib/cert-client/<根域名>/current/`。通过 `output_dir` 可以修改这个基目录。通过 `deployments` 可以按域名指定具体文件的绝对路径。可选文件包括 `cert`、`chain`、`fullchain` 和 `privkey`。以下配置适用于由 root 启动的 Nginx。完整配置及 Kubernetes TLS Secret 更新示例见 [config.example.yaml](deploy/client/config.example.yaml)。
+
+```yaml
+server_url: https://certs.example.com
+token_file: /etc/cert-client/token
+output_dir: /var/lib/cert-client
+deployments:
+  example.com:
+    fullchain: /etc/nginx/tls/example.com/fullchain.pem
+    privkey: /etc/nginx/tls/example.com/privkey.pem
+post_sync: |
+  nginx -t && nginx -s reload
+```
+
+同步前创建自定义路径的父目录，例如 `sudo install -d -m 0750 /etc/nginx/tls/example.com`。客户端会将指定路径替换为指向 `current/` 对应文件的符号链接，文件权限为 `0600`，消费者需要有权访问源目录和文件。Nginx 的 `ssl_certificate` 与 `ssl_certificate_key` 应引用所选路径。首次配置 Nginx 可先省略 `post_sync`，同步证书后再配置并加载 Nginx。
+
+如果使用 systemd，先运行 `sudo systemctl edit cert-client.service`，按实际路径添加写权限，再启动定时器。以下目录应预先创建。`output_dir` 使用默认值时已具备写权限。
+
+```ini
+[Service]
+ReadWritePaths=/etc/nginx/tls/example.com
+ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
+```
+
+第二行路径用于 Nginx 配置检查，请根据实际日志、缓存和 PID 文件位置调整。
+
+客户端先下载并校验同批次证书，再切换各域名的 `current` 并更新部署链接。证书版本或部署链接有更新时，`post_sync` 由本机的 `/bin/sh -ec` 执行一次，超时为两分钟。脚本失败会在下一次成功同步时重试，即使证书版本相同。未获授权或尚未签发的域名不会写入部署路径。客户端会保留本机已有的版本文件和部署链接，均可由部署方按需清理。
+
+直接运行服务端二进制时，先用 `make clients` 构建 Linux 客户端。服务端默认从工作目录的 `build/` 提供客户端二进制，也可通过 `CLIENT_DOWNLOAD_DIR` 指定目录。
 
 ## 客户机 API
 
@@ -117,6 +143,6 @@ docker compose up -d
 
 ## 开发与验证
 
-使用 Go 1.26 及 C 编译器构建服务端，SQLite 驱动使用 CGO。客户端只依赖 Go 标准库及项目共享的证书格式。执行 `make test` 运行所有 Go 包的测试。执行 `make server clients` 生成服务端及两种 Linux 架构的客户端到 `build/`。
+使用 Go 1.26 及 C 编译器构建服务端，SQLite 驱动使用 CGO。客户端使用 Go 标准库、YAML 解析库及项目共享的证书格式。执行 `make test` 运行所有 Go 包的测试。执行 `make server clients` 生成服务端及两种 Linux 架构的客户端到 `build/`。
 
 直接运行服务端时可设置 `LISTEN_ADDR`（默认 `127.0.0.1:8080`）、`DATA_DIR`、`ADMIN_KEY_FILE`、`MASTER_KEY_FILE` 和 `ACME_DIRECTORY`。升级旧数据库时，服务会沿用已有 ACME 账户的邮箱，或用原 `ACME_EMAIL` 补齐旧域名。仍缺少邮箱的域名可在后台补齐后继续签发。浏览器管理会话要求 HTTPS。

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -22,7 +23,8 @@ func (e formError) Error() string { return string(e) }
 
 type view struct {
 	CSRF, Title, Section, Error, Token, TokenOwner, Notice string
-	Editing, Creating                                      bool
+	Lang, ChineseURL, EnglishURL, InstallOrigin            string
+	Editing, Creating, Setup                               bool
 	Credentials                                            []credential
 	Domains                                                []domain
 	Clients                                                []client
@@ -65,6 +67,8 @@ func label(v string) (string, error) {
 	return v, nil
 }
 
+var installHost = regexp.MustCompile(`^([a-zA-Z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]+)?$`)
+
 func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	section := strings.TrimPrefix(r.URL.Path, "/")
 	titles := map[string]string{"domains": "域名与证书", "credentials": "DNS 凭据", "clients": "客户机"}
@@ -75,6 +79,16 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	v := view{CSRF: csrf, Title: title, Section: section, Selected: map[int64]bool{}}
 	query := r.URL.Query()
+	if section == "clients" && query.Get("setup") == "1" {
+		v.Setup = true
+		v.Title = "安装客户端"
+		v.InstallOrigin = "https://certs.example.com"
+		if installHost.MatchString(r.Host) {
+			v.InstallOrigin = "https://" + r.Host
+		}
+		s.render(w, r, 200, "panel", v)
+		return
+	}
 	v.Creating = query.Get("new") == "1"
 	var editID int64
 	if query.Has("edit") {
@@ -118,7 +132,7 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	case "reset":
 		v.Notice = "已签发新的客户机密钥"
 	}
-	s.render(w, 200, "panel", v)
+	s.render(w, r, 200, "panel", v)
 }
 
 func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
@@ -235,7 +249,7 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, section, csrf st
 		code = 404
 		msg = "找不到该记录，请刷新列表。"
 	}
-	s.render(w, code, "error", view{Title: "操作未完成", Section: section, CSRF: csrf, Error: msg})
+	s.render(w, r, code, "error", view{Title: "操作未完成", Section: section, CSRF: csrf, Error: msg})
 }
 
 func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {

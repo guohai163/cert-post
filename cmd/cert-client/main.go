@@ -12,16 +12,26 @@ import (
 )
 
 func main() {
+	const defaultConfig = "/etc/cert-client/config.yaml"
 	if len(os.Args) < 2 || os.Args[1] != "sync" {
-		fmt.Fprintln(os.Stderr, "用法: cert-client sync [-config /etc/cert-client/config.json]")
+		fmt.Fprintln(os.Stderr, "用法: cert-client sync [-config /etc/cert-client/config.yaml]")
 		os.Exit(2)
 	}
 	flags := flag.NewFlagSet("sync", flag.ExitOnError)
-	cfg := flags.String("config", "/etc/cert-client/config.json", "客户端 JSON 配置文件")
+	cfg := flags.String("config", "", "客户端配置文件，默认 "+defaultConfig)
 	flags.Parse(os.Args[2:])
 	if flags.NArg() != 0 {
 		flags.Usage()
 		os.Exit(2)
+	}
+	if *cfg == "" {
+		*cfg = defaultConfig
+		if _, err := os.Stat(defaultConfig); os.IsNotExist(err) {
+			const legacyConfig = "/etc/cert-client/config.json"
+			if _, err := os.Stat(legacyConfig); err == nil {
+				*cfg = legacyConfig
+			}
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

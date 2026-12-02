@@ -6,6 +6,9 @@
 !cmd/**
 !internal/
 !internal/**
+!deploy/
+!deploy/client/
+!deploy/client/**
 **/.env
 **/.env.*
 **/*.pem
