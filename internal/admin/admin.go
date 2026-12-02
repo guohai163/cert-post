@@ -72,7 +72,9 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 		"auditAction": func(action string) string { return auditActions[action] },
 		"auditDate":   func(at int64) string { return time.Unix(at, 0).In(panelTimeZone).Format("2006-01-02 15:04:05") },
 		"dictDomain":  func(page view, certificate domain) downloadView { return downloadView{page, certificate} },
-		"dictAuditIP": func(page view, event store.AuditEvent) auditIPView { return auditIPView{page, event} },
+		"dictIP": func(page view, action string, id int64, ip string) ipLookupView {
+			return ipLookupView{Page: page, Action: action, ID: id, IP: ip}
+		},
 	}).ParseFS(assets, "templates.html")
 	if err != nil {
 		return nil, err
@@ -159,7 +161,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if path == "/audit/ip-lookup" && r.Method != http.MethodPost {
+	ipLookup := path == "/audit/ip-lookup" || path == "/clients/ip-lookup"
+	if ipLookup && r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, translate(requestLang(r), "不支持此请求方式"), http.StatusMethodNotAllowed)
 		return
@@ -169,8 +172,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, translate(requestLang(r), "表单校验失败，请刷新后重试"), 403)
 			return
 		}
-		if path == "/audit/ip-lookup" {
-			s.lookupAuditIP(w, r)
+		if ipLookup {
+			s.lookupIP(w, r)
 			return
 		}
 		if path == "/logout" {
@@ -196,7 +199,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func panelPath(path string) bool {
 	switch path {
-	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit", "/audit/ip-lookup":
+	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit", "/audit/ip-lookup", "/clients/ip-lookup":
 		return true
 	}
 	section, action, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")

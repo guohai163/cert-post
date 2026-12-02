@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -40,21 +41,32 @@ func fail(w http.ResponseWriter, code int) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": http.StatusText(code)})
 }
 
-func (h handler) authorize(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	var id int64
-	var name string
-	if digest := keyDigest(r); digest != nil {
-		err := h.s.DB.QueryRowContext(r.Context(), "SELECT id,name FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch()", digest).Scan(&id, &name)
-		if err == nil {
-			return id, name, true
-		}
-		if !errors.Is(err, sql.ErrNoRows) {
-			fail(w, 500)
-			return 0, "", false
-		}
+type clientRequest struct {
+	id     int64
+	name   string
+	ip     string
+	digest []byte
+}
+
+func (h handler) authorize(w http.ResponseWriter, r *http.Request, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, digest []byte) (clientRequest, bool) {
+	if digest == nil {
+		rejectToken(w)
+		return clientRequest{}, false
 	}
-	rejectToken(w)
-	return 0, "", false
+	client := clientRequest{ip: h.proxies.IP(r), digest: digest}
+	err := db.QueryRowContext(r.Context(), `UPDATE clients SET last_request_ip=?
+		WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch() RETURNING id,name`, client.ip, digest).Scan(&client.id, &client.name)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		rejectToken(w)
+	case err != nil:
+		fail(w, 500)
+	default:
+		return client, true
+	}
+	return clientRequest{}, false
 }
 
 func rejectToken(w http.ResponseWriter) {
@@ -68,20 +80,27 @@ func (h handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 		rejectToken(w)
 		return
 	}
-	// Authorize and record in the same statement so a rotated or revoked key cannot update a client.
-	result, err := h.s.DB.ExecContext(r.Context(), `UPDATE client_heartbeats SET last_seen_at=MAX(last_seen_at,unixepoch())
-		WHERE client_id=(SELECT id FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch())`, digest)
+	ctx := r.Context()
+	tx, err := h.s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		fail(w, 500)
 		return
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		fail(w, 500)
+	defer tx.Rollback()
+	client, ok := h.authorize(w, r, tx, digest)
+	if !ok {
 		return
 	}
-	if count == 0 {
-		rejectToken(w)
+	at := time.Now().Unix()
+	_, err = tx.ExecContext(ctx, `UPDATE client_heartbeats SET last_seen_at=MAX(last_seen_at,?) WHERE client_id=?`, at, client.id)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, "INSERT INTO client_heartbeat_events(client_id,at,ip) VALUES(?,?,?)", client.id, at, client.ip)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		fail(w, 500)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -105,11 +124,11 @@ func keyDigest(r *http.Request) []byte {
 }
 
 func (h handler) list(w http.ResponseWriter, r *http.Request) {
-	id, _, ok := h.authorize(w, r)
+	client, ok := h.authorize(w, r, h.s.DB, keyDigest(r))
 	if !ok {
 		return
 	}
-	rows, err := h.s.DB.QueryContext(r.Context(), "SELECT d.id,d.name,d.version,d.not_after"+available+" ORDER BY d.name", id, keyDigest(r))
+	rows, err := h.s.DB.QueryContext(r.Context(), "SELECT d.id,d.name,d.version,d.not_after"+available+" ORDER BY d.name", client.id, client.digest)
 	if err != nil {
 		fail(w, 500)
 		return
@@ -134,7 +153,7 @@ func (h handler) list(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h handler) bundle(w http.ResponseWriter, r *http.Request) {
-	client, name, ok := h.authorize(w, r)
+	client, ok := h.authorize(w, r, h.s.DB, keyDigest(r))
 	if !ok {
 		return
 	}
@@ -144,7 +163,7 @@ func (h handler) bundle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	event := store.AuditEvent{Source: "client", Actor: name, Action: "certificates.download", Target: strconv.FormatInt(id, 10), IP: h.proxies.IP(r), Result: "failed"}
+	event := store.AuditEvent{ClientID: client.id, Source: "client", Actor: client.name, Action: "certificates.download", Target: strconv.FormatInt(id, 10), IP: client.ip, Result: "failed"}
 	tx, err := h.s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		fail(w, 500)
@@ -152,7 +171,7 @@ func (h handler) bundle(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var encrypted []byte
-	err = tx.QueryRowContext(ctx, "SELECT d.bundle,d.name,d.version"+available+" AND d.id=?", client, keyDigest(r), id).Scan(&encrypted, &event.Target, &event.Version)
+	err = tx.QueryRowContext(ctx, "SELECT d.bundle,d.name,d.version"+available+" AND d.id=?", client.id, client.digest, id).Scan(&encrypted, &event.Target, &event.Version)
 	code := http.StatusOK
 	var data []byte
 	switch {

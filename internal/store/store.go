@@ -122,6 +122,15 @@ func (s *Store) init() error {
 			return err
 		}
 	}
+	var hasClientActivity bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('clients') WHERE name='last_request_ip')").Scan(&hasClientActivity); err != nil {
+		return err
+	}
+	if !hasClientActivity {
+		if _, err = tx.Exec(clientActivityMigration); err != nil {
+			return err
+		}
+	}
 	const marker = "certpanel/master-key/v1"
 	var value []byte
 	err = tx.QueryRow("SELECT value FROM metadata WHERE name='key_check'").Scan(&value)

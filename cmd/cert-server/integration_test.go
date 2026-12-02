@@ -344,6 +344,11 @@ post_sync: |
 		strings.Contains(audit, token) || strings.Contains(audit, "Download ZIP") {
 		t.Fatal("client audit filter did not show the expected event metadata")
 	}
+	if details := b.page(t, "/clients?view="+clientIDString, nil); !strings.Contains(details, "Certificate downloads") ||
+		!strings.Contains(details, "example.test") || !strings.Contains(details, published.Version) ||
+		!strings.Contains(details, "Success") || strings.Contains(details, published.Privkey) {
+		t.Fatal("client certificate details did not show the expected pull history")
+	}
 	if audit := b.page(t, "/audit?source=admin", nil); !strings.Contains(audit, "Download ZIP") ||
 		!strings.Contains(audit, "example.test") || strings.Contains(audit, "test-dns-token") {
 		t.Fatal("admin audit filter did not show the expected event metadata")

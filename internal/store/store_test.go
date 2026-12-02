@@ -2,10 +2,55 @@ package store
 
 import (
 	"bytes"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
 )
+
+func TestMigrateClientActivity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE client_heartbeat_events;
+		INSERT INTO clients(name,token_hash,expires_at) VALUES('host',x'01',2000);
+		UPDATE client_heartbeats SET monitored_since=200,last_seen_at=201 WHERE client_id=1;
+		INSERT INTO audit_events(at,source,actor,action,target,version,ip,result) VALUES
+		 (200,'client','host','certificates.download','old.example','','192.0.2.10','success'),
+		 (200,'admin','','clients.save','host','','','success'),
+		 (202,'client','host','certificates.download','new.example','version','192.0.2.20','success')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		s, err := New(path, bytes.Repeat([]byte{42}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.DB.Close()
+		var oldOwner sql.NullInt64
+		var newOwner, heartbeat, count int64
+		var latestIP, heartbeatIP string
+		if err := s.DB.QueryRow(`SELECT (SELECT client_id FROM audit_events WHERE id=1),
+			(SELECT client_id FROM audit_events WHERE id=3), last_request_ip,
+			(SELECT at FROM client_heartbeat_events), (SELECT ip FROM client_heartbeat_events),
+			(SELECT COUNT(*) FROM client_heartbeat_events) FROM clients WHERE id=1`).Scan(
+			&oldOwner, &newOwner, &latestIP, &heartbeat, &heartbeatIP, &count); err != nil {
+			t.Fatal(err)
+		}
+		if oldOwner.Valid || newOwner != 1 || latestIP != "192.0.2.20" || heartbeat != 201 || heartbeatIP != "" || count != 1 {
+			t.Fatalf("unexpected migrated activity: old owner %v, new owner %d, latest IP %q, heartbeat %d / %q, count %d", oldOwner, newOwner, latestIP, heartbeat, heartbeatIP, count)
+		}
+	}
+}
 
 func TestPersistAndAuthenticateSecrets(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.db")

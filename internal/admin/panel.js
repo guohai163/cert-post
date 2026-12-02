@@ -49,6 +49,11 @@ for (const lookup of document.querySelectorAll("[data-ip-lookup]")) {
         redirect: "error",
         body: new URLSearchParams(new FormData(form))
       });
+      if (response.status === 409) {
+        status.textContent = status.dataset.stale;
+        status.hidden = false;
+        return;
+      }
       if (!response.ok) throw new Error();
       const data = await response.json();
       for (const field of details.querySelectorAll("[data-ip-field]")) {

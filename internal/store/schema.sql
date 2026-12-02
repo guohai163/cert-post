@@ -24,6 +24,13 @@ CREATE TRIGGER IF NOT EXISTS track_client_heartbeat AFTER INSERT ON clients BEGI
  INSERT INTO client_heartbeats(client_id) VALUES (NEW.id);
 END;
 INSERT OR IGNORE INTO client_heartbeats(client_id) SELECT id FROM clients;
+CREATE TABLE IF NOT EXISTS client_heartbeat_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+ at INTEGER NOT NULL DEFAULT (unixepoch()),
+ ip TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS heartbeats_by_client ON client_heartbeat_events(client_id,id);
 CREATE TABLE IF NOT EXISTS grants (
  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
  domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,

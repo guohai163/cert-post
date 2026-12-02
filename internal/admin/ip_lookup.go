@@ -9,13 +9,13 @@ import (
 	"net/netip"
 	"net/url"
 	"strconv"
-
-	"certpanel/internal/store"
 )
 
-type auditIPView struct {
-	Page  view
-	Event store.AuditEvent
+type ipLookupView struct {
+	Page   view
+	Action string
+	ID     int64
+	IP     string
 }
 
 type auditIPDetails struct {
@@ -54,20 +54,29 @@ func publicLookupIP(ip netip.Addr) bool {
 	return true
 }
 
-func (s *server) lookupAuditIP(w http.ResponseWriter, r *http.Request) {
+func (s *server) lookupIP(w http.ResponseWriter, r *http.Request) {
 	id, err := idParam(r.PostForm, "id")
 	if err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
 	var address string
-	err = s.store.DB.QueryRowContext(r.Context(), "SELECT ip FROM audit_events WHERE id=?", id).Scan(&address)
+	clientLookup := r.URL.Path == "/clients/ip-lookup"
+	stmt := "SELECT ip FROM audit_events WHERE id=?"
+	if clientLookup {
+		stmt = "SELECT last_request_ip FROM clients WHERE id=? AND last_request_ip<>''"
+	}
+	err = s.store.DB.QueryRowContext(r.Context(), stmt, id).Scan(&address)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		w.WriteHeader(http.StatusNotFound)
 		return
 	case err != nil:
 		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if clientLookup && address != r.PostForm.Get("ip") {
+		w.WriteHeader(http.StatusConflict)
 		return
 	}
 	ip, err := netip.ParseAddr(address)

@@ -33,6 +33,7 @@ type view struct {
 	Credential                                             credential
 	Domain                                                 domain
 	Client                                                 client
+	ClientActivity                                         *clientActivity
 	Selected                                               map[int64]bool
 	AuditEvents                                            []store.AuditEvent
 	AuditSource, AuditNext                                 string
@@ -56,6 +57,7 @@ type domain struct {
 type client struct {
 	ID, Expires, LastHeartbeat int64
 	Name, DomainList, Status   string
+	LastRequestIP              string
 	Revoked, HeartbeatOverdue  bool
 }
 
@@ -129,6 +131,10 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	}
 	v := view{CSRF: csrf, Title: title, Section: section, Selected: map[int64]bool{}}
 	query := r.URL.Query()
+	if section == "clients" && query.Has("view") {
+		s.clientActivityPage(w, r, v)
+		return
+	}
 	if section == "clients" && query.Get("setup") == "1" {
 		v.Setup = true
 		v.Title = "安装客户端"
@@ -275,7 +281,7 @@ func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
 		now := time.Now()
 		cutoff := now.Add(-48 * time.Hour).Unix()
 		rows, err := s.store.DB.QueryContext(ctx, `SELECT c.id,c.name,c.expires_at,c.revoked,
-			COALESCE(group_concat(d.name,', '),''),h.last_seen_at,
+			COALESCE(group_concat(d.name,', '),''),h.last_seen_at,c.last_request_ip,
 			COALESCE(NULLIF(h.last_seen_at,0),h.monitored_since)<?
 			FROM clients c JOIN client_heartbeats h ON h.client_id=c.id
 			LEFT JOIN grants g ON g.client_id=c.id LEFT JOIN domains d ON d.id=g.domain_id
@@ -286,7 +292,7 @@ func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
 		defer rows.Close()
 		for rows.Next() {
 			var x client
-			if err := rows.Scan(&x.ID, &x.Name, &x.Expires, &x.Revoked, &x.DomainList, &x.LastHeartbeat, &x.HeartbeatOverdue); err != nil {
+			if err := rows.Scan(&x.ID, &x.Name, &x.Expires, &x.Revoked, &x.DomainList, &x.LastHeartbeat, &x.LastRequestIP, &x.HeartbeatOverdue); err != nil {
 				return err
 			}
 			switch {
