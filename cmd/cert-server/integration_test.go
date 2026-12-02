@@ -159,7 +159,7 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 	if err = s.DB.QueryRow("SELECT id FROM credentials WHERE name='Scoped credential'").Scan(&credID); err != nil {
 		t.Fatal(err)
 	}
-	save("/domains/save", url.Values{"name": {"*.example.test"}, "credential_id": {strconv.FormatInt(credID, 10)}, "auto": {"on"}})
+	save("/domains/save", url.Values{"name": {"*.example.test"}, "credential_id": {strconv.FormatInt(credID, 10)}, "auto": {"on"}, "acme_email": {"ops@example.org"}})
 	if err = s.DB.QueryRow("SELECT d.id FROM domains d JOIN jobs j ON d.id=j.domain_id WHERE d.name='example.test'").Scan(&domainID); err != nil {
 		t.Fatal(err)
 	}

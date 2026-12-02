@@ -40,7 +40,7 @@ type credential struct {
 }
 type domain struct {
 	ID, CredentialID, NotAfter, RenewAt, RunAt int64
-	Name, Credential, Job, Last, Status        string
+	Name, Credential, Job, Last, Status, Email string
 	Auto                                       bool
 }
 type client struct {
@@ -144,14 +144,14 @@ func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
 		}
 	}
 	if v.Section == "domains" || v.Section == "clients" {
-		rows, err := s.store.DB.QueryContext(ctx, `SELECT d.id,d.name,d.credential_id,c.name,d.auto,d.not_after,d.renew_at,d.last_result,COALESCE(j.state,''),COALESCE(j.run_at,0) FROM domains d JOIN credentials c ON c.id=d.credential_id LEFT JOIN jobs j ON j.domain_id=d.id ORDER BY d.name`)
+		rows, err := s.store.DB.QueryContext(ctx, `SELECT d.id,d.name,d.credential_id,c.name,d.auto,d.not_after,d.renew_at,d.last_result,COALESCE(j.state,''),COALESCE(j.run_at,0),d.acme_email FROM domains d JOIN credentials c ON c.id=d.credential_id LEFT JOIN jobs j ON j.domain_id=d.id ORDER BY d.name`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var x domain
-			if err := rows.Scan(&x.ID, &x.Name, &x.CredentialID, &x.Credential, &x.Auto, &x.NotAfter, &x.RenewAt, &x.Last, &x.Job, &x.RunAt); err != nil {
+			if err := rows.Scan(&x.ID, &x.Name, &x.CredentialID, &x.Credential, &x.Auto, &x.NotAfter, &x.RenewAt, &x.Last, &x.Job, &x.RunAt, &x.Email); err != nil {
 				return err
 			}
 			switch {
@@ -390,6 +390,13 @@ func (s *server) changeCredential(tx *sql.Tx, action string, id int64, f url.Val
 func changeDomain(tx *sql.Tx, action string, id int64, f url.Values) error {
 	switch action {
 	case "issue":
+		var email string
+		if err := tx.QueryRow("SELECT acme_email FROM domains WHERE id=?", id).Scan(&email); err != nil {
+			return err
+		}
+		if email == "" {
+			return formError("请先为该域名配置 ACME 联系邮箱。")
+		}
 		_, err := tx.Exec(`INSERT INTO jobs(domain_id,run_at,manual) VALUES(?,?,1) ON CONFLICT(domain_id) DO UPDATE SET manual=1, run_at=CASE WHEN state='queued' THEN excluded.run_at ELSE run_at END`, id, time.Now().Unix())
 		return err
 	case "delete":
@@ -409,13 +416,17 @@ func changeDomain(tx *sql.Tx, action string, id int64, f url.Values) error {
 	if err != nil {
 		return formError("请选择 DNS 凭据。")
 	}
+	email, err := store.NormalizeACMEEmail(f.Get("acme_email"))
+	if err != nil {
+		return formError(err.Error())
+	}
 	auto := f.Get("auto") == "on"
 	if id == 0 {
 		name, err := store.NormalizeDomain(f.Get("name"))
 		if err != nil {
 			return formError("请输入有效域名，例如 example.com 或 *.example.com。")
 		}
-		res, err := tx.Exec("INSERT INTO domains(name,credential_id,auto) VALUES(?,?,?)", name, cred, auto)
+		res, err := tx.Exec("INSERT INTO domains(name,credential_id,auto,acme_email) VALUES(?,?,?,?)", name, cred, auto, email)
 		if err = affected(res, err); err != nil {
 			return err
 		}
@@ -424,7 +435,7 @@ func changeDomain(tx *sql.Tx, action string, id int64, f url.Values) error {
 			return err
 		}
 	} else {
-		if err := affected(tx.Exec("UPDATE domains SET credential_id=?,auto=? WHERE id=?", cred, auto, id)); err != nil {
+		if err := affected(tx.Exec("UPDATE domains SET credential_id=?,auto=?,acme_email=? WHERE id=?", cred, auto, email, id)); err != nil {
 			return err
 		}
 	}

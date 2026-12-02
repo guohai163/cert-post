@@ -200,7 +200,7 @@ func TestClaimAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.DB.Exec(`INSERT INTO credentials(name,provider,secret) VALUES('test','cloudflare',x'00');
- INSERT INTO domains(name,credential_id,auto) VALUES('example.org',1,1),('disabled.example.org',1,0)`)
+ INSERT INTO domains(name,credential_id,auto,acme_email) VALUES('example.org',1,1,'test@example.org'),('disabled.example.org',1,0,'test@example.org')`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestARICadenceAndFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.DB.Exec("INSERT INTO domains(name,credential_id,version,bundle,renew_at) VALUES('example.org',1,'A',?,?)", data, fallback(ca.root).Unix())
+	_, err = s.DB.Exec("INSERT INTO domains(name,credential_id,version,bundle,renew_at,acme_email) VALUES('example.org',1,'A',?,?,'test@example.org')", data, fallback(ca.root).Unix())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,7 +8,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"net/mail"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -66,10 +65,6 @@ func run(ctx context.Context) error {
 	if strings.EqualFold(encoded, key) {
 		return errors.New("部署主密钥与管理登录密钥必须独立")
 	}
-	email := os.Getenv("ACME_EMAIL")
-	if address, err := mail.ParseAddress(email); err != nil || address.Address != email {
-		return errors.New("请设置有效的 ACME_EMAIL")
-	}
 	dataDir := setting("DATA_DIR", "/data")
 	if err = os.MkdirAll(dataDir, 0700); err != nil {
 		return err
@@ -92,7 +87,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	worker, err := issuer.New(s, email, setting("ACME_DIRECTORY", "https://acme-v02.api.letsencrypt.org/directory"))
+	worker, err := issuer.New(s, os.Getenv("ACME_EMAIL"), os.Getenv("ACME_DIRECTORY"))
 	if err != nil {
 		return err
 	}

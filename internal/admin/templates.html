@@ -104,15 +104,15 @@
       <tr>
         <td><strong class="mono">{{.Name}}</strong><small class="mono">*.{{.Name}}</small><small>{{.Credential}}</small></td>
         <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{.Status}}</span>{{if .NotAfter}}<small>到期 {{date .NotAfter}}</small>{{end}}</td>
-        <td>{{if .Auto}}自动续签<small>{{if .RenewAt}}{{date .RenewAt}}{{else}}等待首次签发{{end}}</small>{{else}}手动签发{{end}}</td>
+        <td>{{if not .Email}}<a href="/domains?edit={{.ID}}">配置 ACME 联系邮箱</a>{{else if .Auto}}自动续签<small>{{if .RenewAt}}{{date .RenewAt}}{{else}}等待首次签发{{end}}</small>{{else}}手动签发{{end}}</td>
         <td class="result">{{if eq .Job "running"}}签发中{{else if .Job}}已排队<small>{{date .RunAt}}</small>{{end}}{{if .Last}}<small>{{.Last}}</small>{{else if not .Job}}—{{end}}</td>
         <td>
         <div class="actions"><a href="/domains?edit={{.ID}}">管理</a>
-          <form action="/domains/issue" method="post">
+          {{if .Email}}<form action="/domains/issue" method="post">
             {{template "csrf" $}}
             <input type="hidden" name="id" value="{{.ID}}">
             <button class="text">签发</button>
-          </form>
+          </form>{{end}}
         </div></td>
       </tr>{{end}}
     </tbody>
@@ -186,6 +186,7 @@
   <input type="hidden" name="id" value="{{.Domain.ID}}">{{else}}
   <label>域名<input name="name" placeholder="example.com" required autocapitalize="none" spellcheck="false"></label>{{end}}
   <p class="hint">每张证书同时覆盖此域名及其一级通配符。</p>
+  <label>ACME 联系邮箱<input type="email" name="acme_email" maxlength="254" value="{{.Domain.Email}}" required placeholder="ops@example.com"></label>
   <label>DNS 凭据<select name="credential_id" required>
     <option value="">选择已保存的凭据</option>{{range .Credentials}}
     <option value="{{.ID}}" {{if eq .ID $.Domain.CredentialID}}selected{{end}}>{{.Name}} · {{if eq .Provider "cloudflare"}}Cloudflare{{else}}阿里云 DNS{{end}}</option>{{end}}</select></label>

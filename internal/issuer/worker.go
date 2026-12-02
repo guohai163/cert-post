@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -20,7 +19,7 @@ import (
 
 type Worker struct {
 	store             *store.Store
-	email, directory  string
+	directory         string
 	httpClient        *http.Client
 	dnsAPI            func(string, store.DNSSecret) (recordAPI, error)
 	resolve           func(string, string) (string, string, string, error)
@@ -28,11 +27,7 @@ type Worker struct {
 	propagation, poll time.Duration
 }
 
-func New(s *store.Store, email, directory string) (*Worker, error) {
-	address, err := mail.ParseAddress(email)
-	if err != nil || address.Address != email {
-		return nil, errors.New("ACME 联系邮箱无效")
-	}
+func New(s *store.Store, legacyEmail, directory string) (*Worker, error) {
 	if directory == "" {
 		directory = lego.LEDirectoryProduction
 	}
@@ -43,7 +38,11 @@ func New(s *store.Store, email, directory string) (*Worker, error) {
 	if _, err = s.DB.Exec(journalSchema); err != nil {
 		return nil, err
 	}
-	return &Worker{store: s, email: email, directory: directory, dnsAPI: newDNSAPI, resolve: resolveRecord, propagation: 4 * time.Minute, poll: 5 * time.Second, httpClient: &http.Client{Timeout: 45 * time.Second}}, nil
+	w := &Worker{store: s, directory: directory, dnsAPI: newDNSAPI, resolve: resolveRecord, propagation: 4 * time.Minute, poll: 5 * time.Second, httpClient: &http.Client{Timeout: 45 * time.Second}}
+	if err = w.migrateAccount(legacyEmail); err != nil {
+		return nil, err
+	}
+	return w, nil
 }
 
 func (w *Worker) decode(data []byte, out any) error {
@@ -88,6 +87,8 @@ func (w *Worker) Run(ctx context.Context) error {
 type job struct {
 	id               int64
 	name, provider   string
+	email            string
+	issuedAccount    string
 	attempt          int
 	secret, previous []byte
 }
@@ -103,12 +104,12 @@ func (w *Worker) claim(ctx context.Context) (job, error) {
 		return j, err
 	}
 	now := time.Now().Unix()
-	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO jobs(domain_id,run_at) SELECT id,? FROM domains WHERE auto=1 AND (version='' OR renew_at<=?)`, now, now); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO jobs(domain_id,run_at) SELECT id,? FROM domains WHERE auto=1 AND acme_email<>'' AND (version='' OR renew_at<=?)`, now, now); err != nil {
 		return j, err
 	}
-	err = tx.QueryRowContext(ctx, `SELECT j.domain_id,d.name,c.provider,c.secret,j.attempt,d.bundle
+	err = tx.QueryRowContext(ctx, `SELECT j.domain_id,d.name,c.provider,c.secret,j.attempt,d.bundle,d.acme_email,d.issued_account
  FROM jobs j JOIN domains d ON d.id=j.domain_id JOIN credentials c ON c.id=d.credential_id
- WHERE j.state='queued' AND j.run_at<=? ORDER BY j.run_at,j.domain_id LIMIT 1`, now).Scan(&j.id, &j.name, &j.provider, &j.secret, &j.attempt, &j.previous)
+ WHERE j.state='queued' AND d.acme_email<>'' AND j.run_at<=? ORDER BY j.run_at,j.domain_id LIMIT 1`, now).Scan(&j.id, &j.name, &j.provider, &j.secret, &j.attempt, &j.previous, &j.email, &j.issuedAccount)
 	if errors.Is(err, sql.ErrNoRows) {
 		if e := tx.Commit(); e != nil {
 			return j, e
@@ -136,7 +137,7 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	bundle, err := w.issue(ctx, j)
+	bundle, err := w.issue(ctx, &j)
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -160,7 +161,7 @@ func (w *Worker) step(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `UPDATE domains SET version=?,not_after=?,renew_at=?,ari_checked=0,bundle=?,last_result='签发成功' WHERE id=?`, bundle.Version, bundle.ExpiresAt.Unix(), renewAt.Unix(), blob, j.id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE domains SET version=?,not_after=?,renew_at=?,ari_checked=0,bundle=?,issued_account=?,last_result='签发成功' WHERE id=?`, bundle.Version, bundle.ExpiresAt.Unix(), renewAt.Unix(), blob, j.issuedAccount, j.id); err != nil {
 		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM jobs WHERE domain_id=?", j.id); err != nil {
@@ -189,8 +190,9 @@ func (w *Worker) retry(ctx context.Context, j job, cause error) error {
 func (w *Worker) refreshNext(ctx context.Context) (bool, error) {
 	var id, previous, checked int64
 	var data []byte
+	var email string
 	now := time.Now().UTC()
-	err := w.store.DB.QueryRowContext(ctx, `SELECT id,bundle,renew_at,ari_checked FROM domains WHERE auto=1 AND bundle IS NOT NULL AND ari_checked<=? ORDER BY ari_checked LIMIT 1`, now.Add(-12*time.Hour).Unix()).Scan(&id, &data, &previous, &checked)
+	err := w.store.DB.QueryRowContext(ctx, `SELECT id,bundle,renew_at,ari_checked,acme_email FROM domains WHERE auto=1 AND acme_email<>'' AND bundle IS NOT NULL AND ari_checked<=? ORDER BY ari_checked LIMIT 1`, now.Add(-12*time.Hour).Unix()).Scan(&id, &data, &previous, &checked, &email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -211,7 +213,7 @@ func (w *Worker) refreshNext(ctx context.Context) (bool, error) {
 	if checked > 0 && previous > 0 && prior.Before(at) {
 		at = prior
 	}
-	if client, e := w.client(ctx); e == nil {
+	if client, _, e := w.client(ctx, email); e == nil {
 		if suggested, ok := suggestedRenewal(client, leaf, now, prior); ok {
 			at = suggested
 		}

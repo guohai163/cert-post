@@ -132,9 +132,12 @@ func TestManagedRecords(t *testing.T) {
 	if page := b.request("GET", "/credentials?edit=1", nil, 200); strings.Contains(page, "sample-cloudflare-token") {
 		t.Fatal("revealed saved credential")
 	}
-	b.post("/domains/save", url.Values{"name": {"*.example.com"}, "credential_id": {"1"}, "auto": {"on"}}, 303)
-	b.post("/domains/save", url.Values{"name": {"example.com"}, "credential_id": {"2"}}, 400)
-	b.request("GET", "/domains?edit=1", nil, 200)
+	b.post("/domains/save", url.Values{"name": {"*.example.com"}, "credential_id": {"1"}}, 400)
+	b.post("/domains/save", url.Values{"name": {"*.example.com"}, "credential_id": {"1"}, "auto": {"on"}, "acme_email": {"ops@EXAMPLE.COM"}}, 303)
+	b.post("/domains/save", url.Values{"name": {"example.com"}, "credential_id": {"2"}, "acme_email": {"ops@example.com"}}, 400)
+	if page := b.request("GET", "/domains?edit=1", nil, 200); !strings.Contains(page, `value="ops@example.com"`) {
+		t.Fatal("domain ACME email missing from edit form")
+	}
 	b.post("/domains/issue", url.Values{"id": {"1"}}, 303)
 	b.post("/domains/issue", url.Values{"id": {"1"}}, 303)
 	var count int
@@ -177,7 +180,10 @@ func TestManagedRecords(t *testing.T) {
 		t.Fatal("reset failed")
 	}
 	b.post("/clients/save", url.Values{"id": {"1"}, "name": {"edge"}}, 303)
-	b.post("/domains/save", url.Values{"id": {"1"}, "credential_id": {"2"}}, 303)
+	b.post("/domains/save", url.Values{"id": {"1"}, "credential_id": {"2"}, "acme_email": {"renewal@example.com"}}, 303)
+	if page := b.request("GET", "/domains?edit=1", nil, 200); !strings.Contains(page, `value="renewal@example.com"`) {
+		t.Fatal("updated ACME email missing from edit form")
+	}
 	b.post("/credentials/delete", url.Values{"id": {"1"}}, 303)
 	b.post("/domains/delete", url.Values{"id": {"1"}}, 303)
 	b.post("/clients/delete", url.Values{"id": {"1"}}, 303)

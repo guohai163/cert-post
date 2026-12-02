@@ -12,9 +12,11 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"errors"
+	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"certpanel/internal/protocol"
@@ -29,6 +31,16 @@ type Bundle = protocol.Bundle
 
 func NormalizeDomain(s string) (string, error)     { return protocol.NormalizeDomain(s) }
 func ValidateBundle(b Bundle, now time.Time) error { return protocol.ValidateBundle(b, now) }
+
+func NormalizeACMEEmail(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	address, err := mail.ParseAddress(value)
+	if err != nil || address.Address != value || len(value) > 254 {
+		return "", errors.New("请输入有效的 ACME 联系邮箱。")
+	}
+	at := strings.LastIndexByte(value, '@')
+	return value[:at+1] + strings.ToLower(value[at+1:]), nil
+}
 
 type DNSSecret struct {
 	Token           string `json:"token,omitempty"`
@@ -89,6 +101,16 @@ func (s *Store) init() error {
 	defer tx.Rollback()
 	if _, err = tx.Exec(schema); err != nil {
 		return err
+	}
+	var hasEmail bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('domains') WHERE name='acme_email')").Scan(&hasEmail); err != nil {
+		return err
+	}
+	if !hasEmail {
+		if _, err = tx.Exec(`ALTER TABLE domains ADD COLUMN acme_email TEXT NOT NULL DEFAULT '';
+			ALTER TABLE domains ADD COLUMN issued_account TEXT NOT NULL DEFAULT '';`); err != nil {
+			return err
+		}
 	}
 	const marker = "certpanel/master-key/v1"
 	var value []byte

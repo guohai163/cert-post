@@ -291,7 +291,7 @@ func TestLegoDNSOrderAndCertificatePublication(t *testing.T) {
 	if _, err = s.DB.Exec("INSERT INTO credentials(name,provider,secret) VALUES ('account','cloudflare',?)", raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.DB.Exec("INSERT INTO domains(name,credential_id,auto) VALUES ('example.org',1,1)"); err != nil {
+	if _, err = s.DB.Exec("INSERT INTO domains(name,credential_id,auto,acme_email) VALUES ('example.org',1,1,'admin@example.org')"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.DB.Exec("INSERT INTO jobs(domain_id,run_at) VALUES(1,0)"); err != nil {
@@ -382,6 +382,88 @@ func TestLegoDNSOrderAndCertificatePublication(t *testing.T) {
 	}
 	// A newly installed client can still download the last successful version.
 	newFlowHost(t, s).sync(t, version, 1)
+}
+
+func TestACMEAccountsByEmail(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "accounts"), bytes.Repeat([]byte{3}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	directory := flowDirectory + "/dir"
+	w, err := New(s, "", directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.httpClient = &http.Client{Transport: newFlowCA(t, &flowDNS{})}
+
+	accountFor := func(email string) account {
+		t.Helper()
+		if _, _, err := w.client(t.Context(), email); err != nil {
+			t.Fatal(err)
+		}
+		var sealed []byte
+		if err := s.DB.QueryRow("SELECT data FROM acme_accounts WHERE directory=? AND email=?", directory, email).Scan(&sealed); err != nil {
+			t.Fatal(err)
+		}
+		var a account
+		if err := w.decode(sealed, &a); err != nil {
+			t.Fatal(err)
+		}
+		if a.Email != email || a.Registration == nil {
+			t.Fatalf("unexpected ACME account for %s", email)
+		}
+		return a
+	}
+
+	first := accountFor("first@example.org")
+	second := accountFor("second@example.org")
+	if bytes.Equal(first.Key, second.Key) {
+		t.Fatal("different contact emails used the same ACME account key")
+	}
+	if !bytes.Equal(first.Key, accountFor(first.Email).Key) {
+		t.Fatal("reusing the same email generated a new ACME account key")
+	}
+}
+
+func TestLegacyACMEAccountMigration(t *testing.T) {
+	s, err := store.New(filepath.Join(t.TempDir(), "legacy"), bytes.Repeat([]byte{3}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	directory := flowDirectory + "/dir"
+	legacy := account{Email: "legacy@example.org", Key: []byte("legacy account key")}
+	before := &Worker{store: s}
+	sealed, err := before.encode(&legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DB.Exec("INSERT INTO accounts(directory,data) VALUES(?,?)", directory, sealed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.DB.Exec(`INSERT INTO credentials(name,provider,secret) VALUES('test','cloudflare',x'00');
+		INSERT INTO domains(name,credential_id) VALUES('example.org',1);`); err != nil {
+		t.Fatal(err)
+	}
+	w, err := New(s, "different@example.org", directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var email string
+	if err = s.DB.QueryRow("SELECT acme_email FROM domains WHERE id=1").Scan(&email); err != nil || email != legacy.Email {
+		t.Fatalf("existing domain has email %q, error %v", email, err)
+	}
+	if err = s.DB.QueryRow("SELECT data FROM acme_accounts WHERE directory=? AND email=?", directory, email).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	var migrated account
+	if err = w.decode(sealed, &migrated); err != nil || !bytes.Equal(migrated.Key, legacy.Key) {
+		t.Fatalf("legacy account was not preserved: %v", err)
+	}
+	if _, err = New(s, "", directory); err != nil {
+		t.Fatalf("reopening migrated database: %v", err)
+	}
 }
 
 type apiTransport struct{ http.Handler }

@@ -20,10 +20,9 @@ sudo chgrp 10001 secrets/admin_key secrets/master_key
 chmod 0440 secrets/admin_key secrets/master_key
 ```
 
-创建项目根目录的 `.env`，填写实际邮箱。Compose 会自动读取这个文件。
+如需修改宿主机端口，在项目根目录创建 `.env`。Compose 会自动读取这个文件。
 
 ```dotenv
-ACME_EMAIL=ops@example.com
 HTTP_PORT=8080
 ```
 
@@ -40,7 +39,7 @@ curl --fail --silent --show-error http://127.0.0.1:8080/healthz
 ## 从域名到第一份证书
 
 1. 在 **DNS 凭据** 中新增一份凭据。Cloudflare 使用 API Token，授权目标 Zone 的 Zone Read 与 DNS Edit。阿里云填写 RAM 用户的 AccessKey ID 和 Secret，授予目标域名的 `alidns:DescribeDomainRecords`、`alidns:AddDomainRecord` 和 `alidns:DeleteDomainRecord` 权限。凭据可以关联多个域名。
-2. 在 **域名与证书** 中添加 `example.com` 或 `*.example.com`，并选择凭据。两种输入都签发 `example.com` 和 `*.example.com`。带星号的名称覆盖一级子域，像 `a.b.example.com` 这样的主机可以另加 `b.example.com`。
+2. 在 **域名与证书** 中添加 `example.com` 或 `*.example.com`，填写该域名的 **ACME 联系邮箱**，并选择 DNS 凭据。使用不同邮箱的域名分别使用各自的 ACME 账户。两种域名输入都签发 `example.com` 和 `*.example.com`。带星号的名称覆盖一级子域，像 `a.b.example.com` 这样的主机可以另加 `b.example.com`。
 3. 自动签发默认开启，保存后即可查看任务状态。也可关闭自动签发，再点击手动签发。签发期间需要对外访问 ACME、DNS 服务商 API 及权威 DNS。成功后页面显示证书到期和预计续签时间。失败原因和下次重试时间可在同一页查看。
 4. 在 **客户机** 中建立一台客户机，勾选需要交付的证书，选择 3、6、9 或 12 个月的密钥期限。把一次性展示的密钥保存到客户机。更改授权后立即影响后续拉取。重发密钥后请同步更新该机器上的 token 文件。
 
@@ -120,4 +119,4 @@ docker compose up -d
 
 使用 Go 1.26 及 C 编译器构建服务端，SQLite 驱动使用 CGO。客户端只依赖 Go 标准库及项目共享的证书格式。执行 `make test` 运行所有 Go 包的测试。执行 `make server clients` 生成服务端及两种 Linux 架构的客户端到 `build/`。
 
-直接运行服务端时可设置 `LISTEN_ADDR`（默认 `127.0.0.1:8080`）、`DATA_DIR`、`ADMIN_KEY_FILE`、`MASTER_KEY_FILE`、`ACME_EMAIL` 和 `ACME_DIRECTORY`。浏览器管理会话要求 HTTPS。
+直接运行服务端时可设置 `LISTEN_ADDR`（默认 `127.0.0.1:8080`）、`DATA_DIR`、`ADMIN_KEY_FILE`、`MASTER_KEY_FILE` 和 `ACME_DIRECTORY`。升级旧数据库时，服务会沿用已有 ACME 账户的邮箱，或用原 `ACME_EMAIL` 补齐旧域名。仍缺少邮箱的域名可在后台补齐后继续签发。浏览器管理会话要求 HTTPS。
