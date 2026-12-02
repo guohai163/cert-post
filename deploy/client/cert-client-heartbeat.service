@@ -1,0 +1,11 @@
+[Unit]
+Description=Report CertPost client heartbeat
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/cert-client heartbeat
+ProtectHome=true
+ProtectSystem=strict
+NoNewPrivileges=true

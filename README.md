@@ -34,7 +34,9 @@ curl --fail --silent --show-error http://127.0.0.1:8080/healthz
 
 健康检查成功返回 HTTP 204。使用浏览器打开反向代理的 HTTPS 地址，输入 `secrets/admin_key` 的内容。顶部可切换简体中文和 English，以及浅色、深色或跟随系统。会话有效期为 8 小时。更换管理员密钥后执行 `docker compose up -d --force-recreate server`，当前会话随进程重启失效。保管好原部署主密钥，恢复旧数据需要使用同一把主密钥。
 
-登录限速默认按直接连接的来源地址计算。如需区分反向代理后的访问者，将 `TRUSTED_PROXY_CIDRS` 设置为服务端实际看到的代理来源 IP 的 /32 或 /128，并让代理覆盖 `X-Real-IP`。容器看到的宿主机来源地址可能是 Docker 网桥网关。
+登录限速、后台审计和客户端下载共用同一套来源 IP 解析。把 CertPost 实际看到的反向代理地址以 `/32` 或 `/128` 加入 `TRUSTED_PROXY_CIDRS`。容器看到的宿主机地址可能是 Docker 网桥网关。可信代理的 `X-Forwarded-For` 从右向左解析，到第一个非可信地址为止。只有缺少该请求头时才读取 `X-Real-IP`。Nginx 示例会覆盖这两个请求头。
+
+Cloudflare 代理的站点需要让 Nginx 先还原访客地址。在 Nginx 的 `/etc/nginx/cloudflare-realip.conf` 中，为 Cloudflare 当前发布的每个 IPv4 和 IPv6 网段添加一条 `set_real_ip_from <网段>;`，然后启用 [Nginx 示例](deploy/nginx.conf.example) 中的 `include` 和 `real_ip_header CF-Connecting-IP;`。此拓扑下 CertPost 只需信任直接连接它的 Nginx。使用 `nginx -t` 验证配置后重载，并随 Cloudflare 网段变化维护文件。[Cloudflare 网段清单](https://www.cloudflare.com/ips/)
 
 ## 从域名到第一份证书
 
@@ -49,7 +51,7 @@ curl --fail --silent --show-error http://127.0.0.1:8080/healthz
 
 进入域名的 **管理** 页面可以吊销当前证书。提交后立即停止分发该版本，关闭自动续签，并向原签发 CA 提交吊销。CA 确认后页面显示 **已吊销**，失败时显示下次重试时间。已经下载到客户机的文件保留在该机器上，需要在使用证书的服务中更换或移除。确认吊销后，可以手工签发新证书或重新启用自动签发。旧证书缺少签发 CA 信息且找不到原 ACME 账户时，服务端会向当前配置的 ACME CA 提交吊销。
 
-侧栏的 **审计记录** 可查看后台登录、页面访问、管理操作、客户机证书下载和 CA 吊销结果。记录保存在 SQLite，可按来源筛选和向前翻页。审计显示操作时间、操作者、对象、证书版本、来源 IP 和执行结果。后台目前使用单一管理员登录，后台操作统一显示为 **管理员**。
+侧栏的 **审计记录** 可查看后台登录、页面访问、管理操作、客户机证书下载和 CA 吊销结果。记录保存在 SQLite，可按来源筛选和向前翻页。**安全事件** 汇集登录成功、登录失败与 CertPost 返回的 404。登录失败显示 HTTP 状态，404 显示请求方法和路径。点击 **刷新最新记录** 可回到当前筛选的最新事件。
 
 ### Staging 联调
 
@@ -116,17 +118,18 @@ apk add --no-cache curl ca-certificates
 vi /etc/cert-client/config.yaml
 vi /etc/cert-client/token
 /usr/local/bin/cert-client sync
+/usr/local/bin/cert-client heartbeat
 ```
 
 升级时可以继续编辑现有的 `/etc/cert-client/config.json`。两种默认配置同时存在时优先使用 YAML，也可用 `cert-client sync -config /绝对路径` 显式选择。
 
-### 启用每小时同步
+### 启用定时同步和每日心跳
 
 首次同步成功后，在使用 systemd 的 Ubuntu、Debian、CentOS Stream、RHEL 及其衍生发行版上启用定时器。日志可通过 `journalctl -u cert-client.service` 查看。
 
 ```sh
-systemctl enable --now cert-client.timer
-systemctl list-timers cert-client.timer
+systemctl enable --now cert-client.timer cert-client-heartbeat.timer
+systemctl list-timers cert-client.timer cert-client-heartbeat.timer
 ```
 
 在使用 OpenRC 的 Alpine Linux 上启用 `crond`。
@@ -144,11 +147,14 @@ systemctl enable crond
 systemctl start crond
 ```
 
-使用 cron 时，运行 `crontab -e`，把下面一行加入 root 的 crontab。同步后脚本若调用 `nginx` 或 `kubectl`，请使用绝对路径或在脚本中设置 `PATH`。
+使用 cron 时，运行 `crontab -e`，把下面的任务加入 root 的 crontab。同步后脚本若调用 `nginx` 或 `kubectl`，请使用绝对路径或在脚本中设置 `PATH`。
 
 ```cron
 0 * * * * /usr/local/bin/cert-client sync
+5 0 * * * /usr/local/bin/cert-client heartbeat
 ```
+
+已有客户机可重新运行 HTTPS 安装脚本升级，再启用每日心跳。**客户机** 列表显示服务器最后收到心跳的时间（UTC+8）。超过 48 小时未连接会标红。尚未发送过心跳的客户机从登记起计时，升级前已登记的客户机从服务端升级起计时。
 
 ### 设置证书路径和同步后脚本
 
@@ -184,12 +190,13 @@ ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
 
 ## 客户机 API
 
-两个端点均要求 `Authorization: Bearer <客户机密钥>`，请求应经 HTTPS 反向代理。响应设置为禁止缓存。
+以下端点均要求 `Authorization: Bearer <客户机密钥>`，请求应经 HTTPS 反向代理。响应设置为禁止缓存。
 
 | 方法与路径 | 成功响应 |
 | --- | --- |
 | `GET /api/v1/certificates` | JSON 对象的 `certificates` 数组，列出获授权且已签发、仍有效的 `id`、`domain`、`version`、`expires_at` |
 | `GET /api/v1/certificates/{id}/bundle` | 同一版本的上述元数据以及 `cert_pem`、`chain_pem`、`fullchain_pem`、`privkey_pem` |
+| `POST /api/v1/heartbeat` | 记录服务端收到心跳的时间，返回 HTTP 204。请求体留空 |
 
 版本是叶证书 DER 的 SHA-256 十六进制摘要。有效客户机查询尚未签发、已过期或未获授权的证书时返回 404。客户机密钥无效、过期或吊销时返回 401。密钥到期时间按管理后台的 UTC+8 自然月计算，目标月份天数不足时取月末。
 

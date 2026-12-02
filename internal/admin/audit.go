@@ -16,6 +16,7 @@ var auditActions = map[string]string{
 	"clients.save": "保存客户机", "clients.delete": "删除客户机",
 	"clients.reset": "重发密钥", "clients.revoke": "吊销客户机密钥",
 	"certificates.download": "拉取证书", "certificates.revoke": "处理证书吊销",
+	"http.not_found": "请求返回 404",
 }
 
 func (s *server) adminEvent(r *http.Request, action string) store.AuditEvent {
@@ -32,7 +33,7 @@ func (s *server) auditPage(w http.ResponseWriter, r *http.Request, csrf string) 
 	v := view{Title: "审计记录", Section: "audit", CSRF: csrf}
 	query := r.URL.Query()
 	switch source := query.Get("source"); source {
-	case "admin", "client", "system":
+	case "admin", "client", "system", "security":
 		v.AuditSource = source
 	}
 	var before int64
@@ -48,7 +49,9 @@ func (s *server) auditPage(w http.ResponseWriter, r *http.Request, csrf string) 
 	const pageSize = 50
 	stmt := "SELECT id,at,source,actor,action,target,version,ip,result FROM audit_events WHERE 1=1"
 	var args []any
-	if v.AuditSource != "" {
+	if v.AuditSource == "security" {
+		stmt += " AND (source='security' OR action='login')"
+	} else if v.AuditSource != "" {
 		stmt += " AND source=?"
 		args = append(args, v.AuditSource)
 	}

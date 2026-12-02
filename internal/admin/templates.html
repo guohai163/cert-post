@@ -176,15 +176,18 @@
         <th>{{tr $.Lang "可拉取的证书"}}</th>
         <th>{{tr $.Lang "密钥状态"}}</th>
         <th>{{tr $.Lang "到期时间"}}</th>
+        <th>{{tr $.Lang "最后心跳（UTC+8）"}}</th>
         <th>{{tr $.Lang "操作"}}</th>
       </tr>
     </thead>
     <tbody>{{range .Clients}}
-      <tr>
+      <tr{{if .HeartbeatOverdue}} class="client-offline"{{end}}>
         <td><strong>{{.Name}}</strong></td>
         <td class="mono">{{if .DomainList}}{{.DomainList}}{{else}}{{tr $.Lang "尚未授权"}}{{end}}</td>
         <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{tr $.Lang .Status}}</span></td>
         <td>{{date .Expires}}</td>
+        <td>{{if .LastHeartbeat}}<span class="nowrap">{{date .LastHeartbeat}}</span>{{else}}{{tr $.Lang "尚未收到心跳"}}{{end}}
+          {{if .HeartbeatOverdue}}<small class="offline-status">{{tr $.Lang "超过 48 小时未连接"}}</small>{{end}}</td>
         <td><a href="/clients?edit={{.ID}}">{{tr $.Lang "管理"}}</a></td>
       </tr>{{end}}
     </tbody>
@@ -380,14 +383,15 @@
 vi /etc/cert-client/token</code></pre>
   <p>{{tr $.Lang "若升级时保留了现有 JSON 配置，请编辑 config.json。"}}</p>
   <a href="/downloads/config.example.yaml" download>{{tr $.Lang "下载 YAML 示例"}}</a>
-  <pre><code>/usr/local/bin/cert-client sync</code></pre>
-  <h2>{{tr $.Lang "启用每小时同步"}}</h2>
+  <pre><code>/usr/local/bin/cert-client sync
+/usr/local/bin/cert-client heartbeat</code></pre>
+  <h2>{{tr $.Lang "启用定时同步和每日心跳"}}</h2>
   <p>{{tr $.Lang "首次同步成功后，按主机类型启用定时任务。"}}</p>
   <div class="setup-options">
     <details open>
       <summary>systemd (Ubuntu / Debian / CentOS Stream / RHEL)</summary>
-      <pre><code>systemctl enable --now cert-client.timer
-systemctl list-timers cert-client.timer</code></pre>
+      <pre><code>systemctl enable --now cert-client.timer cert-client-heartbeat.timer
+systemctl list-timers cert-client.timer cert-client-heartbeat.timer</code></pre>
     </details>
     <details>
       <summary>Alpine Linux (OpenRC)</summary>
@@ -401,8 +405,9 @@ systemctl enable crond
 systemctl start crond</code></pre>
     </details>
   </div>
-  <p>{{tr $.Lang "使用 cron 时，运行 crontab -e，把下面一行加入 root 的 crontab。同步后脚本若调用 nginx 或 kubectl，请使用绝对路径或在脚本中设置 PATH。"}}</p>
-  <pre><code>0 * * * * /usr/local/bin/cert-client sync</code></pre>
+  <p>{{tr $.Lang "使用 cron 时，运行 crontab -e，为 root 添加以下任务。同步后脚本若调用 nginx 或 kubectl，请使用绝对路径或在脚本中设置 PATH。"}}</p>
+  <pre><code>0 * * * * /usr/local/bin/cert-client sync
+5 0 * * * /usr/local/bin/cert-client heartbeat</code></pre>
 </section>{{end}}
 
 {{define "audit"}}
@@ -411,6 +416,8 @@ systemctl start crond</code></pre>
   <a class="button" href="/audit?source=admin" {{if eq .AuditSource "admin"}}aria-current="true"{{end}}>{{tr $.Lang "管理操作"}}</a>
   <a class="button" href="/audit?source=client" {{if eq .AuditSource "client"}}aria-current="true"{{end}}>{{tr $.Lang "客户端下载"}}</a>
   <a class="button" href="/audit?source=system" {{if eq .AuditSource "system"}}aria-current="true"{{end}}>{{tr $.Lang "系统"}}</a>
+  <a class="button" href="/audit?source=security" {{if eq .AuditSource "security"}}aria-current="true"{{end}}>{{tr $.Lang "安全事件"}}</a>
+  <a class="button audit-refresh" href="/audit{{if .AuditSource}}?source={{.AuditSource}}{{end}}">{{tr $.Lang "刷新最新记录"}}</a>
 </nav>
 {{if .AuditEvents}}
 <div class="table-wrap">
@@ -426,7 +433,7 @@ systemctl start crond</code></pre>
     <tbody>{{range .AuditEvents}}
       <tr>
         <td class="nowrap">{{auditDate .At}}</td>
-        <td>{{if eq .Source "admin"}}{{tr $.Lang "管理员"}}{{else if eq .Source "system"}}{{tr $.Lang "系统"}}{{else}}{{.Actor}}{{end}}</td>
+        <td>{{if or (eq .Source "security") (and (eq .Action "login") (ne .Result "success"))}}{{tr $.Lang "访客"}}{{else if eq .Source "admin"}}{{tr $.Lang "管理员"}}{{else if eq .Source "system"}}{{tr $.Lang "系统"}}{{else}}{{.Actor}}{{end}}</td>
         <td>{{tr $.Lang (auditAction .Action)}}</td>
         <td>{{if .Target}}{{.Target}}{{else}}—{{end}}{{if .Version}}<small class="mono">{{.Version}}</small>{{end}}</td>
         <td class="mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>

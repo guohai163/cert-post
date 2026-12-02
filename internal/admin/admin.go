@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -111,6 +112,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
+	if !panelPath(path) {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method == http.MethodGet {
 		if lang := r.URL.Query().Get("lang"); supportedLang(lang) {
 			cookie(w, languageCookie, lang, 365*24*60*60)
@@ -175,6 +180,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.page(w, r, current.csrf)
 }
 
+func panelPath(path string) bool {
+	switch path {
+	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit":
+		return true
+	}
+	section, action, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	return panelAction(section, action)
+}
+
 func (s *server) ip(r *http.Request) string {
 	return s.trusted.IP(r)
 }
@@ -226,7 +240,6 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 		lim.n++
 		s.attempts[ip] = lim
 		s.mu.Unlock()
-		s.note(r, s.adminEvent(r, "login"))
 		s.render(w, r, 401, "login", view{CSRF: c.Value, Title: "管理员登录", Error: "管理密钥不正确。"})
 		return
 	}

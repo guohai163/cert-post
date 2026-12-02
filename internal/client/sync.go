@@ -32,16 +32,24 @@ type api struct {
 	client      *http.Client
 }
 
-func (a api) get(ctx context.Context, path string, dst any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
+func (a api) request(ctx context.Context, method, path string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, a.base+path, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("访问证书服务失败: %w", err)
+		return nil, fmt.Errorf("访问证书服务失败: %w", err)
+	}
+	return resp, nil
+}
+
+func (a api) get(ctx context.Context, path string, dst any) error {
+	resp, err := a.request(ctx, http.MethodGet, path)
+	if err != nil {
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -62,6 +70,44 @@ func (a api) get(ctx context.Context, path string, dst any) error {
 	return nil
 }
 
+func connect(cfg config) (api, error) {
+	key, err := os.ReadFile(cfg.TokenFile)
+	if err != nil {
+		return api{}, err
+	}
+	token := strings.TrimSpace(string(key))
+	if !isDigest(token) {
+		return api{}, errors.New("客户机密钥格式无效")
+	}
+	return api{base: cfg.ServerURL, token: token, client: &http.Client{
+		Timeout: 45 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}, nil
+}
+
+// Heartbeat reports this client's presence without touching local certificate files.
+func Heartbeat(ctx context.Context, configPath string) error {
+	cfg, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+	a, err := connect(cfg)
+	if err != nil {
+		return err
+	}
+	resp, err := a.request(ctx, http.MethodPost, "/api/v1/heartbeat")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("心跳请求返回 HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // Sync performs one synchronization. Each list and bundle request is authorized by
 // the server independently, including when the token changes during a sync.
 func Sync(ctx context.Context, configPath string) error {
@@ -69,15 +115,10 @@ func Sync(ctx context.Context, configPath string) error {
 	if err != nil {
 		return err
 	}
-	key, err := os.ReadFile(cfg.TokenFile)
+	a, err := connect(cfg)
 	if err != nil {
 		return err
 	}
-	token := strings.TrimSpace(string(key))
-	if !isDigest(token) {
-		return errors.New("客户机密钥格式无效")
-	}
-
 	if err := os.MkdirAll(cfg.OutputDir, 0700); err != nil {
 		return err
 	}
@@ -90,12 +131,6 @@ func Sync(ctx context.Context, configPath string) error {
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return fmt.Errorf("无法独占证书目录，可能已有同步任务: %w", err)
 	}
-	a := api{base: cfg.ServerURL, token: token, client: &http.Client{
-		Timeout: 45 * time.Second,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}
 	return syncCertificates(ctx, cfg, a)
 }
 

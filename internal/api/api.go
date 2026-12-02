@@ -1,4 +1,4 @@
-// Package api exposes only authorized, currently usable certificate versions.
+// Package api serves authenticated certificate and heartbeat requests.
 package api
 
 import (
@@ -26,6 +26,7 @@ func New(s *store.Store) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/certificates", h.list)
 	mux.HandleFunc("GET /api/v1/certificates/{id}/bundle", h.bundle)
+	mux.HandleFunc("POST /api/v1/heartbeat", h.heartbeat)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "private, no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -40,24 +41,50 @@ func fail(w http.ResponseWriter, code int) {
 }
 
 func (h handler) authorize(w http.ResponseWriter, r *http.Request) (int64, string, bool) {
-	kind, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
 	var id int64
 	var name string
-	if strings.EqualFold(kind, "Bearer") && len(key) == 64 {
-		if _, err := hex.DecodeString(key); err == nil {
-			err = h.s.DB.QueryRowContext(r.Context(), "SELECT id,name FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>?", store.TokenHash(key), time.Now().Unix()).Scan(&id, &name)
-			if err == nil {
-				return id, name, true
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				fail(w, 500)
-				return 0, "", false
-			}
+	if digest := keyDigest(r); digest != nil {
+		err := h.s.DB.QueryRowContext(r.Context(), "SELECT id,name FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch()", digest).Scan(&id, &name)
+		if err == nil {
+			return id, name, true
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			fail(w, 500)
+			return 0, "", false
 		}
 	}
+	rejectToken(w)
+	return 0, "", false
+}
+
+func rejectToken(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="certificates"`)
 	fail(w, 401)
-	return 0, "", false
+}
+
+func (h handler) heartbeat(w http.ResponseWriter, r *http.Request) {
+	digest := keyDigest(r)
+	if digest == nil {
+		rejectToken(w)
+		return
+	}
+	// Authorize and record in the same statement so a rotated or revoked key cannot update a client.
+	result, err := h.s.DB.ExecContext(r.Context(), `UPDATE client_heartbeats SET last_seen_at=MAX(last_seen_at,unixepoch())
+		WHERE client_id=(SELECT id FROM clients WHERE token_hash=? AND revoked=0 AND expires_at>unixepoch())`, digest)
+	if err != nil {
+		fail(w, 500)
+		return
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		fail(w, 500)
+		return
+	}
+	if count == 0 {
+		rejectToken(w)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Recheck client state together with grants and the active version in a single snapshot.
@@ -67,7 +94,13 @@ const available = ` FROM domains d JOIN grants g ON g.domain_id=d.id JOIN client
  AND NOT EXISTS(SELECT 1 FROM certificate_revocations r WHERE r.domain_id=d.id AND r.version=d.version)`
 
 func keyDigest(r *http.Request) []byte {
-	_, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	kind, key, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	if !strings.EqualFold(kind, "Bearer") || len(key) != 64 {
+		return nil
+	}
+	if _, err := hex.DecodeString(key); err != nil {
+		return nil
+	}
 	return store.TokenHash(key)
 }
 

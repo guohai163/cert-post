@@ -36,9 +36,11 @@ binary=cert-client-linux-$arch
 download "$binary"
 download config.example.yaml
 systemd=false
+units='cert-client.service cert-client.timer cert-client-heartbeat.service cert-client-heartbeat.timer'
 if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-    download cert-client.service
-    download cert-client.timer
+    for unit in $units; do
+        download "$unit"
+    done
     systemd=true
 fi
 
@@ -53,12 +55,15 @@ if [ ! -e /etc/cert-client/token ]; then
     install -m 0600 /dev/null /etc/cert-client/token
 fi
 if [ "$systemd" = true ]; then
-    install -m 0644 "$work/cert-client.service" "$work/cert-client.timer" /etc/systemd/system/
+    for unit in $units; do
+        install -m 0644 "$work/$unit" /etc/systemd/system/
+    done
     systemctl daemon-reload
 fi
 
 printf '%s\n' 'Save your client key to /etc/cert-client/token and edit the config in /etc/cert-client.'
 printf '%s\n' 'Test the configuration with: /usr/local/bin/cert-client sync'
+printf '%s\n' 'Send the first heartbeat with: /usr/local/bin/cert-client heartbeat'
 if [ "$systemd" = true ]; then
-    printf '%s\n' 'Enable and start cert-client.timer, or schedule the sync command with cron.'
+    printf '%s\n' 'Enable cert-client.timer and cert-client-heartbeat.timer, or schedule sync and heartbeat with cron.'
 fi

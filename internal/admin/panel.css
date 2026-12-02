@@ -176,6 +176,8 @@ th, td { padding: 11px 15px; vertical-align: top; }
 th { border-top: 1px solid var(--border); color: var(--muted); background: var(--subtle); font-size: 12px; font-weight: 550; white-space: nowrap; }
 tbody tr { border-top: 1px solid var(--border); }
 tbody tr:hover { background: var(--subtle); }
+tbody tr.client-offline, tbody tr.client-offline:hover { background: var(--danger-bg); }
+.client-offline td:first-child, .offline-status { color: var(--danger); }
 td strong { font-weight: 600; }
 .mono, code { font-family: "IBM Plex Mono", ui-monospace, monospace; overflow-wrap: anywhere; }
 .result { min-width: 7em; max-width: 24em; overflow-wrap: anywhere; }
@@ -255,6 +257,7 @@ pre code { overflow-wrap: normal; }
 .audit-icon::after { content: ""; position: absolute; inset: 4px 3px; border-top: 1px solid; border-bottom: 1px solid; }
 .audit-filters, .audit-pagination { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .audit-filters [aria-current] { background: var(--selected); }
+.audit-refresh { margin-left: auto; }
 .audit-pagination { justify-content: flex-end; margin: 14px 0 0; }
 .audit-table td { overflow-wrap: anywhere; }
 .audit-table td .mono { max-width: 22ch; }

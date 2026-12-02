@@ -52,9 +52,9 @@ type domain struct {
 	Auto                                                bool
 }
 type client struct {
-	ID, Expires              int64
-	Name, DomainList, Status string
-	Revoked                  bool
+	ID, Expires, LastHeartbeat int64
+	Name, DomainList, Status   string
+	Revoked, HeartbeatOverdue  bool
 }
 
 func idParam(values url.Values, key string) (int64, error) {
@@ -224,20 +224,27 @@ func (s *server) loadPage(ctx context.Context, v *view, editID int64) error {
 		}
 	}
 	if v.Section == "clients" {
-		rows, err := s.store.DB.QueryContext(ctx, `SELECT c.id,c.name,c.expires_at,c.revoked,COALESCE(group_concat(d.name,', '),'') FROM clients c LEFT JOIN grants g ON g.client_id=c.id LEFT JOIN domains d ON d.id=g.domain_id GROUP BY c.id ORDER BY c.name`)
+		now := time.Now()
+		cutoff := now.Add(-48 * time.Hour).Unix()
+		rows, err := s.store.DB.QueryContext(ctx, `SELECT c.id,c.name,c.expires_at,c.revoked,
+			COALESCE(group_concat(d.name,', '),''),h.last_seen_at,
+			COALESCE(NULLIF(h.last_seen_at,0),h.monitored_since)<?
+			FROM clients c JOIN client_heartbeats h ON h.client_id=c.id
+			LEFT JOIN grants g ON g.client_id=c.id LEFT JOIN domains d ON d.id=g.domain_id
+			GROUP BY c.id ORDER BY c.name`, cutoff)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var x client
-			if err := rows.Scan(&x.ID, &x.Name, &x.Expires, &x.Revoked, &x.DomainList); err != nil {
+			if err := rows.Scan(&x.ID, &x.Name, &x.Expires, &x.Revoked, &x.DomainList, &x.LastHeartbeat, &x.HeartbeatOverdue); err != nil {
 				return err
 			}
 			switch {
 			case x.Revoked:
 				x.Status = "已吊销"
-			case x.Expires <= time.Now().Unix():
+			case x.Expires <= now.Unix():
 				x.Status = "已过期"
 			default:
 				x.Status = "有效"
@@ -286,12 +293,8 @@ func (s *server) report(w http.ResponseWriter, r *http.Request, section, csrf st
 }
 
 func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {
-	section, action, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
-	if !ok || (section != "domains" && section != "credentials" && section != "clients") {
-		http.NotFound(w, r)
-		return
-	}
-	if _, ok := auditActions[section+"."+action]; !ok {
+	section, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	if !panelAction(section, action) {
 		http.NotFound(w, r)
 		return
 	}
@@ -393,6 +396,14 @@ func (s *server) mutate(w http.ResponseWriter, r *http.Request, csrf string) {
 		target += "&receipt=" + handle
 	}
 	http.Redirect(w, r, target, 303)
+}
+
+func panelAction(section, action string) bool {
+	if section != "domains" && section != "credentials" && section != "clients" {
+		return false
+	}
+	_, ok := auditActions[section+"."+action]
+	return ok
 }
 
 func affected(result sql.Result, err error) error {

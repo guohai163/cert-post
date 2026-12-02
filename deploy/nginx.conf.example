@@ -5,11 +5,16 @@ server {
     ssl_certificate     /etc/nginx/tls/certs.example.com/fullchain.pem;
     ssl_certificate_key /etc/nginx/tls/certs.example.com/privkey.pem;
 
+    # Cloudflare proxied DNS: see README for the file of trusted edge prefixes.
+    # include /etc/nginx/cloudflare-realip.conf;
+    # real_ip_header CF-Connecting-IP;
+
     location / {
         proxy_pass http://127.0.0.1:8080;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-Proto https;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
         proxy_cache off;
     }
 }

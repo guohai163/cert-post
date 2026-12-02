@@ -15,6 +15,15 @@ CREATE TABLE IF NOT EXISTS clients (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,token_hash BLOB NOT NULL UNIQUE,
  expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0 CHECK(revoked IN (0,1))
 );
+CREATE TABLE IF NOT EXISTS client_heartbeats (
+ client_id INTEGER PRIMARY KEY REFERENCES clients(id) ON DELETE CASCADE,
+ monitored_since INTEGER NOT NULL DEFAULT (unixepoch()),
+ last_seen_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS track_client_heartbeat AFTER INSERT ON clients BEGIN
+ INSERT INTO client_heartbeats(client_id) VALUES (NEW.id);
+END;
+INSERT OR IGNORE INTO client_heartbeats(client_id) SELECT id FROM clients;
 CREATE TABLE IF NOT EXISTS grants (
  client_id INTEGER NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
  domain_id INTEGER NOT NULL REFERENCES domains(id) ON DELETE CASCADE,

@@ -162,6 +162,9 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 	if bundle := b.page(t, "/downloads/cert-client-linux-arm64", nil); bundle != "client artifact" {
 		t.Fatal("wrong public client artifact")
 	}
+	if timer := b.page(t, "/downloads/cert-client-heartbeat.timer", nil); !strings.Contains(timer, "OnCalendar=daily") {
+		t.Fatal("missing daily heartbeat schedule")
+	}
 	const csrfField = `name="csrf" value="([0-9a-f]{64})"`
 	loginCSRF := formValue(t, b.page(t, "/login", nil), csrfField)
 	mainPage := b.page(t, "/login", url.Values{"csrf": {loginCSRF}, "key": {key}})
@@ -191,9 +194,9 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 	}
 	other := formValue(t, save("/clients/save", url.Values{"name": {"host-b"}}), issuedKey)
 	path := "/api/v1/certificates/" + allowed + "/bundle"
-	assertHTTP := func(key, path string, code int) {
+	assertStatus := func(method, key, path string, code int) {
 		t.Helper()
-		r, err := http.NewRequest(http.MethodGet, b.base+path, nil)
+		r, err := http.NewRequest(method, b.base+path, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,9 +207,14 @@ func TestAdminToClientCertificateLifecycle(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != code {
-			t.Fatalf("GET %s: got %d, want %d", path, resp.StatusCode, code)
+			t.Fatalf("%s %s: got %d, want %d", method, path, resp.StatusCode, code)
 		}
 	}
+	assertHTTP := func(key, path string, code int) {
+		t.Helper()
+		assertStatus(http.MethodGet, key, path, code)
+	}
+	const heartbeatPath = "/api/v1/heartbeat"
 	tokenPath := filepath.Join(dir, "token")
 	configPath := filepath.Join(dir, "client.yaml")
 	out := filepath.Join(dir, "certs")
@@ -228,6 +236,31 @@ post_sync: |
 	}
 	if err = os.WriteFile(configPath, []byte(cfg), 0600); err != nil {
 		t.Fatal(err)
+	}
+	if page := b.page(t, "/clients", nil); !strings.Contains(page, "尚未收到心跳") || strings.Contains(page, "client-offline") {
+		t.Fatal("new clients should be waiting for their first heartbeat")
+	}
+	if _, err = s.DB.Exec("UPDATE client_heartbeats SET monitored_since=unixepoch()-172801"); err != nil {
+		t.Fatal(err)
+	}
+	if page := b.page(t, "/clients", nil); strings.Count(page, "client-offline") != 2 {
+		t.Fatal("clients without a heartbeat for over 48 hours should be highlighted")
+	}
+	if err := client.Heartbeat(t.Context(), configPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatal("heartbeat touched the certificate output directory")
+	}
+	if page := b.page(t, "/clients", nil); strings.Count(page, "client-offline") != 1 {
+		t.Fatal("heartbeat did not clear its client's offline status")
+	}
+	assertStatus(http.MethodPost, other, heartbeatPath, 204)
+	if _, err = s.DB.Exec("UPDATE client_heartbeats SET last_seen_at=unixepoch()-172801 WHERE client_id=?", clientID); err != nil {
+		t.Fatal(err)
+	}
+	if page := b.page(t, "/clients", nil); strings.Count(page, "client-offline") != 1 {
+		t.Fatal("an expired heartbeat was not highlighted")
 	}
 	var published store.Bundle
 	for version := 1; version <= 2; version++ {
@@ -302,6 +335,7 @@ post_sync: |
 	assertHTTP(token, path, 200)
 	save("/clients/revoke", url.Values{"id": {clientIDString}})
 	assertHTTP(token, path, 401)
+	assertStatus(http.MethodPost, token, heartbeatPath, 401)
 	newKey := formValue(t, save("/clients/reset", url.Values{"id": {clientIDString}, "months": {"6"}}), issuedKey)
 	assertHTTP(newKey, path, 200)
 	assertHTTP(token, path, 401)
@@ -344,4 +378,5 @@ post_sync: |
 	}
 	assertHTTP(newKey, path, 401)
 	assertHTTP(newKey, "/api/v1/certificates", 401)
+	assertStatus(http.MethodPost, newKey, heartbeatPath, 401)
 }

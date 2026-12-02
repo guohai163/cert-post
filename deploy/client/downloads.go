@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-//go:embed install.sh config.example.yaml cert-client.service cert-client.timer
+//go:embed install.sh config.example.yaml cert-client.service cert-client.timer cert-client-heartbeat.service cert-client-heartbeat.timer
 var files embed.FS
 
 // Downloads exposes only the public installer, examples, and client binaries.
@@ -19,6 +19,7 @@ func Downloads(binaryDir string) http.Handler {
 		name := strings.TrimPrefix(r.URL.Path, "/downloads/")
 		switch name {
 		case "install.sh", "config.example.yaml", "cert-client.service", "cert-client.timer",
+			"cert-client-heartbeat.service", "cert-client-heartbeat.timer",
 			"cert-client-linux-amd64", "cert-client-linux-arm64":
 		default:
 			http.NotFound(w, r)

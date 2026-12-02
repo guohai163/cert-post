@@ -48,7 +48,7 @@ func router(s *store.Store, management http.Handler) http.Handler {
 	mux.Handle("/api/", api.New(s))
 	mux.Handle("/downloads/", clientdeploy.Downloads(setting("CLIENT_DOWNLOAD_DIR", "build")))
 	mux.Handle("/", management)
-	return mux
+	return auditHTTP(s, mux)
 }
 
 func run(ctx context.Context) error {
