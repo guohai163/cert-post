@@ -25,6 +25,8 @@ type view struct {
 	CSRF, Title, Section, Error, Token, TokenOwner, Notice string
 	Lang, ChineseURL, EnglishURL, InstallOrigin            string
 	Editing, Creating, Setup                               bool
+	InstallGuide                                           installGuide
+	InstallTabs                                            []installGuide
 	Credentials                                            []credential
 	Domains                                                []domain
 	Clients                                                []client
@@ -55,6 +57,44 @@ type client struct {
 	ID, Expires, LastHeartbeat int64
 	Name, DomainList, Status   string
 	Revoked, HeartbeatOverdue  bool
+}
+
+type installGuide struct {
+	ID, Label, Dependencies, Note, Schedule string
+	Cron                                    bool
+}
+
+const systemdSchedule = `systemctl enable --now cert-client.timer cert-client-heartbeat.timer
+systemctl list-timers cert-client.timer cert-client-heartbeat.timer`
+
+var installGuides = []installGuide{
+	{
+		ID: "debian", Label: "Ubuntu / Debian",
+		Dependencies: "apt-get update && apt-get install -y curl ca-certificates",
+		Schedule:     systemdSchedule,
+	},
+	{
+		ID: "el", Label: "CentOS Stream / RHEL",
+		Dependencies: "dnf install -y ca-certificates /usr/bin/curl",
+		Note:         "Rocky Linux 和 AlmaLinux 也使用这组命令。",
+		Schedule:     systemdSchedule,
+	},
+	{
+		ID: "centos7", Label: "CentOS Linux 7",
+		Dependencies: "yum install -y curl ca-certificates",
+		Note:         "CentOS Linux 7 已停止维护。此命令需要可用的软件源。",
+		Schedule: `yum install -y cronie
+systemctl enable crond
+systemctl start crond`,
+		Cron: true,
+	},
+	{
+		ID: "alpine", Label: "Alpine Linux",
+		Dependencies: "apk add --no-cache curl ca-certificates",
+		Schedule: `rc-update add crond default
+rc-service crond start`,
+		Cron: true,
+	},
 }
 
 func idParam(values url.Values, key string) (int64, error) {
@@ -92,6 +132,14 @@ func (s *server) page(w http.ResponseWriter, r *http.Request, csrf string) {
 	if section == "clients" && query.Get("setup") == "1" {
 		v.Setup = true
 		v.Title = "安装客户端"
+		v.InstallTabs = installGuides
+		v.InstallGuide = installGuides[0]
+		for _, guide := range installGuides {
+			if guide.ID == query.Get("distro") {
+				v.InstallGuide = guide
+				break
+			}
+		}
 		v.InstallOrigin = "https://certs.example.com"
 		if installHost.MatchString(r.Host) {
 			v.InstallOrigin = "https://" + r.Host

@@ -216,17 +216,30 @@ func TestClientSetupAndLanguagePreference(t *testing.T) {
 	page := b.request("GET", "/clients?setup=1", nil, 200)
 	for _, expected := range []string{
 		"Install dependencies", "Install over HTTPS", "https://panel.test", "/downloads/config.example.yaml",
-		"apt-get install -y curl ca-certificates", "dnf install -y ca-certificates /usr/bin/curl",
-		"yum install -y curl ca-certificates", "apk add --no-cache curl ca-certificates",
-		"systemctl enable --now cert-client.timer", "rc-service crond start",
-		"0 * * * * /usr/local/bin/cert-client sync",
+		"apt-get install -y curl ca-certificates", "systemctl enable --now cert-client.timer",
+		`aria-label="Linux distribution"`, `distro=debian" aria-current="page"`,
 	} {
 		if !strings.Contains(page, expected) {
 			t.Errorf("English client setup page is missing %q", expected)
 		}
 	}
-	if page := b.request("GET", "/clients?setup=1&lang=zh-CN", nil, 200); !strings.Contains(page, "安装依赖") {
-		t.Fatal("client setup page is missing the Chinese installation instructions")
+	for _, guide := range []struct {
+		id, install, schedule, absent string
+	}{
+		{"el", "dnf install -y ca-certificates /usr/bin/curl", "systemctl enable --now cert-client.timer", "rc-service crond"},
+		{"centos7", "yum install -y curl ca-certificates", "systemctl start crond", "systemctl enable --now cert-client.timer"},
+		{"alpine", "apk add --no-cache curl ca-certificates", "rc-service crond start", "yum install -y"},
+	} {
+		page := b.request("GET", "/clients?setup=1&distro="+guide.id, nil, 200)
+		if !strings.Contains(page, guide.install) || !strings.Contains(page, guide.schedule) ||
+			!strings.Contains(page, `distro=`+guide.id+`" aria-current="page"`) || strings.Contains(page, guide.absent) {
+			t.Errorf("client setup shows the wrong instructions for %s", guide.id)
+		}
+	}
+	page = b.request("GET", "/clients?setup=1&distro=alpine&lang=zh-CN", nil, 200)
+	if !strings.Contains(page, "安装依赖") || !strings.Contains(page, "apk add --no-cache curl ca-certificates") ||
+		!strings.Contains(page, "5 0 * * * /usr/local/bin/cert-client heartbeat") {
+		t.Fatal("language switch did not preserve the selected installation instructions")
 	}
 	if page := b.request("GET", "/clients", nil, 200); !strings.Contains(page, `<html lang="zh-CN">`) ||
 		!strings.Contains(page, "安装客户端") {

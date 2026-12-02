@@ -346,27 +346,15 @@
 
 {{define "clientSetup"}}
 <section class="editor setup">
+  <nav class="setup-tabs" aria-label="{{tr $.Lang "Linux 发行版"}}">
+    {{range .InstallTabs}}
+    <a href="/clients?setup=1&amp;distro={{.ID}}" {{if eq .ID $.InstallGuide.ID}}aria-current="page"{{end}}>{{.Label}}</a>
+    {{end}}
+  </nav>
   <p>{{tr $.Lang "在 x86_64 或 ARM64 Linux 客户机上使用 root 执行以下命令。可用 sudo -i 进入 root shell。"}}</p>
   <h2>{{tr $.Lang "安装依赖"}}</h2>
-  <div class="setup-options">
-    <details open>
-      <summary>Ubuntu / Debian</summary>
-      <pre><code>apt-get update &amp;&amp; apt-get install -y curl ca-certificates</code></pre>
-    </details>
-    <details>
-      <summary>CentOS Stream / RHEL / Rocky Linux / AlmaLinux</summary>
-      <pre><code>dnf install -y ca-certificates /usr/bin/curl</code></pre>
-    </details>
-    <details>
-      <summary>CentOS Linux 7</summary>
-      <p>{{tr $.Lang "CentOS Linux 7 已停止维护。此命令需要可用的软件源。"}}</p>
-      <pre><code>yum install -y curl ca-certificates</code></pre>
-    </details>
-    <details>
-      <summary>Alpine Linux</summary>
-      <pre><code>apk add --no-cache curl ca-certificates</code></pre>
-    </details>
-  </div>
+  {{if .InstallGuide.Note}}<p>{{tr $.Lang .InstallGuide.Note}}</p>{{end}}
+  <pre><code>{{.InstallGuide.Dependencies}}</code></pre>
   <h2>{{tr $.Lang "通过 HTTPS 安装"}}</h2>
   <pre><code>(
   set -e
@@ -387,28 +375,13 @@ vi /etc/cert-client/token</code></pre>
   <pre><code>/usr/local/bin/cert-client sync
 /usr/local/bin/cert-client heartbeat</code></pre>
   <h2>{{tr $.Lang "启用定时同步和每日心跳"}}</h2>
-  <p>{{tr $.Lang "首次同步成功后，按主机类型启用定时任务。"}}</p>
-  <div class="setup-options">
-    <details open>
-      <summary>systemd (Ubuntu / Debian / CentOS Stream / RHEL)</summary>
-      <pre><code>systemctl enable --now cert-client.timer cert-client-heartbeat.timer
-systemctl list-timers cert-client.timer cert-client-heartbeat.timer</code></pre>
-    </details>
-    <details>
-      <summary>Alpine Linux (OpenRC)</summary>
-      <pre><code>rc-update add crond default
-rc-service crond start</code></pre>
-    </details>
-    <details>
-      <summary>CentOS Linux 7 (cronie)</summary>
-      <pre><code>yum install -y cronie
-systemctl enable crond
-systemctl start crond</code></pre>
-    </details>
-  </div>
+  <p>{{tr $.Lang "首次同步成功后，启用定时任务。"}}</p>
+  <pre><code>{{.InstallGuide.Schedule}}</code></pre>
+  {{if .InstallGuide.Cron}}
   <p>{{tr $.Lang "使用 cron 时，运行 crontab -e，为 root 添加以下任务。同步后脚本若调用 nginx 或 kubectl，请使用绝对路径或在脚本中设置 PATH。"}}</p>
   <pre><code>0 * * * * /usr/local/bin/cert-client sync
 5 0 * * * /usr/local/bin/cert-client heartbeat</code></pre>
+  {{end}}
 </section>{{end}}
 
 {{define "audit"}}
