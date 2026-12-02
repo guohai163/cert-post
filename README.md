@@ -106,8 +106,9 @@ apk add --no-cache curl ca-certificates
   certpost_url='https://certs.example.com'
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  curl -q -fsS --proto '=https' --location --max-redirs 0 \
-    "$certpost_url/downloads/install.sh" -o "$installer"
+  status=$(curl -q -fsS --connect-timeout 15 --max-time 60 \
+    -w '%{http_code}' -o "$installer" "$certpost_url/downloads/install.sh")
+  [ "$status" = 200 ] && [ -s "$installer" ] || exit 1
   sh "$installer" "$certpost_url"
 )
 ```

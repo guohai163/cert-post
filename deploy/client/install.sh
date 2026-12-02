@@ -27,8 +27,10 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 download() {
-    curl -q -fsS --proto '=https' --location --max-redirs 0 \
-        --connect-timeout 15 --max-time 180 "$base/downloads/$1" -o "$work/$1"
+    # A fixed HTTPS URL and curl's default of ignoring redirects also work with older curl.
+    status=$(curl -q -fsS --connect-timeout 15 --max-time 600 \
+        -w '%{http_code}' -o "$work/$1" "$base/downloads/$1")
+    [ "$status" = 200 ] || die "Unexpected HTTP $status downloading $1"
     [ -s "$work/$1" ] || die "Empty download: $1"
 }
 
