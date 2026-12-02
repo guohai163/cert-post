@@ -279,6 +279,15 @@ pre code { overflow-wrap: normal; }
 .audit-refresh { margin-left: auto; }
 .audit-pagination { justify-content: flex-end; margin: 14px 0 0; }
 .audit-table td { overflow-wrap: anywhere; }
-.audit-table td .mono { max-width: 22ch; }
+.audit-table td small.mono { max-width: 22ch; }
+.audit-ip { min-width: 10rem; }
+.audit-ip-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.audit-ip-button { gap: 5px; white-space: nowrap; }
+.audit-ip-search { width: 10px; height: 10px; border: 1.5px solid currentColor; border-radius: 50%; position: relative; margin-right: 2px; }
+.audit-ip-search::after { content: ""; position: absolute; width: 5px; height: 1.5px; background: currentColor; bottom: -2px; right: -4px; transform: rotate(45deg); }
+.audit-ip-status { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.audit-ip-details:not([hidden]) { display: grid; grid-template-columns: minmax(4.5em, max-content) minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 0; max-width: 22rem; font-size: 13px; }
+.audit-ip-details dt { color: var(--muted); }
+.audit-ip-details dd { margin: 0; }
 .nowrap { white-space: nowrap; }
 .pending-fields { padding: 0; margin: 0; border: 0; }

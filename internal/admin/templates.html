@@ -410,7 +410,7 @@ vi /etc/cert-client/token</code></pre>
         <td>{{if or (eq .Source "security") (and (eq .Action "login") (ne .Result "success"))}}{{tr $.Lang "访客"}}{{else if eq .Source "admin"}}{{tr $.Lang "管理员"}}{{else if eq .Source "system"}}{{tr $.Lang "系统"}}{{else}}{{.Actor}}{{end}}</td>
         <td>{{tr $.Lang (auditAction .Action)}}</td>
         <td>{{if .Target}}{{.Target}}{{else}}—{{end}}{{if .Version}}<small class="mono">{{.Version}}</small>{{end}}</td>
-        <td class="mono">{{if .IP}}{{.IP}}{{else}}—{{end}}</td>
+        <td>{{if .IP}}{{template "auditIP" (dictAuditIP $ .)}}{{else}}—{{end}}</td>
         <td><span class="pill {{if eq .Result "success"}}ok{{end}}">{{if eq .Result "success"}}{{tr $.Lang "成功"}}{{else}}{{tr $.Lang "失败"}}{{end}}</span></td>
       </tr>
     {{end}}</tbody>
@@ -423,3 +423,27 @@ vi /etc/cert-client/token</code></pre>
   {{if .AuditOlder}}<a class="button" href="/audit{{if .AuditSource}}?source={{.AuditSource}}{{end}}">{{tr $.Lang "最新记录"}}</a>{{end}}
   {{if .AuditNext}}<a class="button" href="{{.AuditNext}}">{{tr $.Lang "更早记录"}}</a>{{end}}
 </nav>{{end}}{{end}}
+
+{{define "auditIP"}}
+<div class="audit-ip" data-ip-lookup>
+  <div class="audit-ip-line">
+    <span class="mono">{{.Event.IP}}</span>
+    <form action="/audit/ip-lookup" method="post" hidden>
+      {{template "csrf" .Page}}
+      <input type="hidden" name="id" value="{{.Event.ID}}">
+      <button type="submit" class="text audit-ip-button" aria-label="{{tr .Page.Lang "查询 IP 归属"}} {{.Event.IP}}" aria-expanded="false" aria-controls="audit-ip-{{.Event.ID}}" data-query="{{tr .Page.Lang "查询"}}" data-loading="{{tr .Page.Lang "查询中…"}}" data-collapse="{{tr .Page.Lang "收起"}}">
+        <span class="audit-ip-search" aria-hidden="true"></span><span data-ip-button>{{tr .Page.Lang "查询"}}</span>
+      </button>
+    </form>
+  </div>
+  <div id="audit-ip-{{.Event.ID}}" data-ip-result hidden>
+    <p class="audit-ip-status" data-ip-status role="status" data-local="{{tr .Page.Lang "非公网 IP"}}" data-error="{{tr .Page.Lang "查询失败，请重试。"}}" hidden></p>
+    <dl class="audit-ip-details" data-ip-details hidden>
+      <dt>{{tr .Page.Lang "国家"}}</dt><dd data-ip-field="country"></dd>
+      <dt>{{tr .Page.Lang "城市"}}</dt><dd data-ip-field="city"></dd>
+      <dt>ASN</dt><dd data-ip-field="asn"></dd>
+      <dt>{{tr .Page.Lang "ASN 组织"}}</dt><dd data-ip-field="asn_org"></dd>
+    </dl>
+  </div>
+</div>
+{{end}}

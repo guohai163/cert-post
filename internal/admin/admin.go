@@ -39,6 +39,7 @@ type server struct {
 	key       [32]byte
 	views     *template.Template
 	trusted   requestip.Proxies
+	ipLookup  http.Client
 	mu        sync.Mutex
 	sessions  map[string]session
 	attempts  map[string]attempt
@@ -71,6 +72,7 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 		"auditAction": func(action string) string { return auditActions[action] },
 		"auditDate":   func(at int64) string { return time.Unix(at, 0).In(panelTimeZone).Format("2006-01-02 15:04:05") },
 		"dictDomain":  func(page view, certificate domain) downloadView { return downloadView{page, certificate} },
+		"dictAuditIP": func(page view, event store.AuditEvent) auditIPView { return auditIPView{page, event} },
 	}).ParseFS(assets, "templates.html")
 	if err != nil {
 		return nil, err
@@ -80,6 +82,9 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 		return nil, err
 	}
 	return &server{store: s, key: sha256.Sum256([]byte(adminKey)), views: views, trusted: trusted,
+		ipLookup: http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 		sessions: make(map[string]session), attempts: make(map[string]attempt)}, nil
 }
 
@@ -100,7 +105,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 	path := r.URL.Path
 	if contentType, ok := publicAssetTypes[path]; ok {
 		if r.Method != http.MethodGet {
@@ -154,9 +159,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if path == "/audit/ip-lookup" && r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, translate(requestLang(r), "不支持此请求方式"), http.StatusMethodNotAllowed)
+		return
+	}
 	if r.Method == http.MethodPost {
 		if subtle.ConstantTimeCompare([]byte(r.PostForm.Get("csrf")), []byte(current.csrf)) != 1 {
 			http.Error(w, translate(requestLang(r), "表单校验失败，请刷新后重试"), 403)
+			return
+		}
+		if path == "/audit/ip-lookup" {
+			s.lookupAuditIP(w, r)
 			return
 		}
 		if path == "/logout" {
@@ -182,7 +196,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func panelPath(path string) bool {
 	switch path {
-	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit":
+	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit", "/audit/ip-lookup":
 		return true
 	}
 	section, action, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
