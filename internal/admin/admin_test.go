@@ -109,6 +109,33 @@ func TestLoginLimitsAndRotation(t *testing.T) {
 	b.request("GET", "/clients", nil, 303)
 }
 
+func TestPanelFragment(t *testing.T) {
+	_, b := setup(t)
+	b.authenticate()
+	handler := b.h
+	b.h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set(panelFragment, "1")
+		handler.ServeHTTP(w, r)
+	})
+
+	page := b.request("GET", "/clients?new=1&lang=en", nil, 200)
+	if !strings.Contains(page, `data-title="Clients · 证驿 CertPost" data-section="clients"`) ||
+		!strings.Contains(page, `data-panel-submit`) || strings.Contains(page, "<aside>") ||
+		strings.Contains(page, "<html") {
+		t.Fatal("expected only the English client form and panel metadata")
+	}
+	failure := b.post("/clients/save", url.Values{"name": {""}}, 400)
+	if !strings.Contains(failure, `data-error-message`) || strings.Contains(failure, "<html") {
+		t.Fatal("expected a form error fragment")
+	}
+	b.post("/clients/save", url.Values{"name": {"edge"}}, 303)
+	receipt := b.location
+	first := b.request("GET", receipt, nil, 200)
+	if !keyPattern.MatchString(first) || keyPattern.MatchString(b.request("GET", receipt, nil, 200)) {
+		t.Fatal("the fragment must reveal the new key exactly once")
+	}
+}
+
 func TestManagedRecords(t *testing.T) {
 	s, b := setup(t)
 	b.authenticate()

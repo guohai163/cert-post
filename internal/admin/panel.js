@@ -1,22 +1,17 @@
 "use strict";
 
-const provider = document.getElementById("provider");
-if (provider) {
+function initializeProvider(root) {
+  const provider = root.querySelector("#provider");
+  if (!provider) return;
   const update = () => {
-    for (const group of document.querySelectorAll("[data-provider]")) {
+    for (const group of root.querySelectorAll("[data-provider]")) {
       group.hidden = group.dataset.provider !== provider.value;
     }
   };
   provider.addEventListener("change", update);
   update();
 }
-for (const form of document.querySelectorAll("form[data-confirm]")) {
-  form.addEventListener("submit", event => {
-    if (!window.confirm(form.dataset.confirm)) event.preventDefault();
-  });
-}
-
-for (const lookup of document.querySelectorAll("[data-ip-lookup]")) {
+function initializeIPLookup(lookup, signal) {
   const form = lookup.querySelector("form");
   const button = form.querySelector("button");
   const buttonText = button.querySelector("[data-ip-button]");
@@ -47,6 +42,7 @@ for (const lookup of document.querySelectorAll("[data-ip-lookup]")) {
       const response = await fetch(form.action, {
         method: "POST",
         redirect: "error",
+        signal,
         body: new URLSearchParams(new FormData(form))
       });
       if (response.status === 409) {
@@ -73,8 +69,9 @@ for (const lookup of document.querySelectorAll("[data-ip-lookup]")) {
   });
 }
 
-const domainForm = document.querySelector("[data-domain-form]");
-if (domainForm) {
+function initializeDomainForm(root, signal) {
+  const domainForm = root.querySelector("[data-domain-form]");
+  if (!domainForm) return;
   const credential = domainForm.elements.namedItem("credential_id");
   const domainInput = domainForm.elements.namedItem("name");
   const suggestions = domainForm.querySelector(".domain-suggestions");
@@ -134,12 +131,14 @@ if (domainForm) {
   }
 
   suggestions.hidden = false;
+  signal.addEventListener("abort", () => lookup?.abort(), { once: true });
   credential.addEventListener("change", loadSuggestions);
   loadSuggestions();
 }
 
-const domainLookup = document.querySelector("[data-domain-lookup]");
-if (domainLookup) {
+function initializeDomainLookup(root, signal) {
+  const domainLookup = root.querySelector("[data-domain-lookup]");
+  if (!domainLookup) return;
   const labels = domainLookup.dataset;
   const registrationStatuses = new Map([
     ["normal", labels.statusNormal],
@@ -159,9 +158,10 @@ if (domainLookup) {
       await new Promise(resolve => waiting.push(resolve));
     }
     try {
-      if (!canLoad()) return null;
+      if (signal.aborted || !canLoad()) return null;
       const response = await fetch(url, {
         redirect: "error",
+        signal,
         headers: { Accept: "application/json" }
       });
       if (!response.ok) throw new Error();
@@ -261,6 +261,7 @@ if (domainLookup) {
     message.textContent = labels.loading;
     try {
       const data = await fetchDomainJSON(inventory || cell.dataset.registrationExpiration);
+      if (!data) return;
       if (!inventory) {
         renderExpiration(cell, data);
         return;
@@ -287,16 +288,153 @@ if (domainLookup) {
   }
 }
 
-const theme = document.getElementById("theme");
-if (theme) {
-  theme.value = themePreference();
+let selectedTheme = themePreference();
+systemDark.addEventListener("change", () => applyTheme(selectedTheme));
+
+function initializeTheme(root) {
+  const theme = root.querySelector("#theme");
+  if (!theme) return;
+  theme.value = selectedTheme;
   theme.addEventListener("change", () => {
-    applyTheme(theme.value);
+    selectedTheme = theme.value;
+    applyTheme(selectedTheme);
     try {
-      localStorage.setItem(themeStorageKey, theme.value);
+      localStorage.setItem(themeStorageKey, selectedTheme);
     } catch {
       // Continue applying theme changes for the current page.
     }
   });
-  systemDark.addEventListener("change", () => applyTheme(theme.value));
 }
+
+function initializePanel(root, signal) {
+  initializeTheme(root);
+  initializeProvider(root);
+  initializeDomainForm(root, signal);
+  initializeDomainLookup(root, signal);
+  for (const lookup of root.querySelectorAll("[data-ip-lookup]")) {
+    initializeIPLookup(lookup, signal);
+  }
+}
+
+function enablePanelNavigation(content) {
+  const menu = document.querySelector(".dashboard > aside nav");
+  const links = Array.from(menu.querySelectorAll("a[href]"));
+  const sections = new Set(links.map(link => link.pathname));
+  let displayedPage = location.pathname + location.search;
+  let page = new AbortController();
+  let request;
+  let submission;
+
+  initializePanel(content, page.signal);
+
+  async function load(url, { body, fromHistory = false } = {}) {
+    request?.abort();
+    const controller = new AbortController();
+    request = controller;
+    const previous = content;
+    const status = previous.querySelector("[data-panel-status]");
+    let errorMessage = body ? status.dataset.submitError : status.dataset.loadError;
+    status.hidden = true;
+    previous.setAttribute("aria-busy", "true");
+
+    try {
+      const response = await fetch(url, {
+        method: body ? "POST" : "GET",
+        body,
+        headers: { "X-CertPost-Fragment": "1" },
+        signal: controller.signal
+      });
+      if (controller.signal.aborted) return;
+      const destination = new URL(response.url);
+      if (response.status === 401 || destination.pathname === "/login") {
+        location.assign("/login");
+        return;
+      }
+      const fragment = document.createElement("template");
+      fragment.innerHTML = await response.text();
+      if (controller.signal.aborted) return;
+
+      const next = fragment.content.querySelector("[data-panel-content]");
+      if (!response.ok || !next) {
+        errorMessage = fragment.content.querySelector("[data-error-message]")?.textContent || errorMessage;
+        throw new Error();
+      }
+
+      if (!fromHistory && destination.href !== location.href) {
+        history.pushState(null, "", destination);
+      }
+      displayedPage = destination.pathname + destination.search;
+      document.title = next.dataset.title;
+      for (const link of links) {
+        if (link.pathname === "/" + next.dataset.section) link.setAttribute("aria-current", "page");
+        else link.removeAttribute("aria-current");
+      }
+      page.abort();
+      page = new AbortController();
+      previous.replaceWith(next);
+      content = next;
+      initializePanel(content, page.signal);
+      content.querySelector("#main").focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    } catch {
+      if (controller.signal.aborted) return;
+      if (fromHistory) {
+        location.reload();
+        return;
+      }
+      status.textContent = errorMessage;
+      status.hidden = false;
+      status.scrollIntoView({ block: "nearest" });
+    } finally {
+      if (request === controller) {
+        request = null;
+        previous.removeAttribute("aria-busy");
+      }
+    }
+  }
+
+  document.addEventListener("click", event => {
+    if (event.defaultPrevented || event.button !== 0 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const link = event.target.closest("a[href]");
+    if (!link || (!menu.contains(link) && !content.contains(link)) ||
+        link.hasAttribute("download") || link.target || link.closest(".language-options")) return;
+    const url = new URL(link.href);
+    if (url.origin !== location.origin || url.hash || !sections.has(url.pathname)) return;
+    event.preventDefault();
+    if (!submission) void load(url);
+  });
+
+  content.parentNode.addEventListener("submit", async event => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.matches("[data-panel-submit]")) return;
+    event.preventDefault();
+    if (submission || (form.dataset.confirm && !window.confirm(form.dataset.confirm))) return;
+
+    const button = event.submitter;
+    const body = new URLSearchParams(new FormData(form));
+    if (button) button.disabled = true;
+    submission = load(form.action, { body });
+    try {
+      await submission;
+    } finally {
+      submission = null;
+      if (button) button.disabled = false;
+    }
+  });
+
+  window.addEventListener("popstate", async () => {
+    const url = new URL(location.href);
+    if (submission) await submission;
+    if (url.href !== location.href) return;
+    if (url.pathname + url.search === displayedPage) {
+      request?.abort();
+      return;
+    }
+    void load(url, { fromHistory: true });
+  });
+}
+
+const panelContent = document.querySelector("[data-panel-content]");
+if (panelContent) enablePanelNavigation(panelContent);
+else initializeTheme(document);

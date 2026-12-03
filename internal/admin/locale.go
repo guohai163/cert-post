@@ -315,4 +315,7 @@ var englishText = map[string]string{
 	"注册局与注册商显示的到期时间可能不同。":                              "The registry and registrar may show different expiry dates.",
 	"请检查 Token 的 Zone Read 权限和授权范围，再刷新重试。":             "Check the token's Zone Read permission and zone scope, then refresh and try again.",
 	"请检查 AccessKey 的 alidns:DescribeDomains 权限，再刷新重试。": "Check the AccessKey's alidns:DescribeDomains permission, then refresh and try again.",
+
+	"无法加载页面，请重试。":     "Could not load the page. Please try again.",
+	"无法确认操作结果，请查看列表。": "Could not confirm the result. Check the list.",
 }

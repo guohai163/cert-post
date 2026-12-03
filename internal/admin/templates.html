@@ -3,12 +3,13 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{tr $.Lang .Title}} · 证驿 CertPost</title>
+    <title>{{template "pageTitle" .}}</title>
     <link rel="icon" type="image/svg+xml" sizes="any" href="/certpost-icon.svg">
     <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/panel.css">
     <script src="/panel.js" defer></script>
   </head>{{end}}
+{{define "pageTitle"}}{{tr $.Lang .Title}} · 证驿 CertPost{{end}}
 {{define "brand"}}
 <div class="brand">
   <img class="brand-mark" src="/certpost-icon.svg" width="38" height="38" alt="">
@@ -44,10 +45,11 @@
   <main class="login-card">
     {{template "brand" .}}
     <h1>{{tr $.Lang "操作未完成"}}</h1>
-    <p class="alert" role="alert">{{tr $.Lang .Error}}</p><a class="button" href="/{{.Section}}">{{tr $.Lang "返回列表"}}</a>
+    {{template "errorMessage" .}}<a class="button" href="/{{.Section}}">{{tr $.Lang "返回列表"}}</a>
   </main>
 </body>
 </html>{{end}}
+{{define "errorMessage"}}<p class="alert" role="alert" data-error-message>{{tr $.Lang .Error}}</p>{{end}}
 {{define "panel"}}{{template "head" .}}
 <body class="dashboard"><a class="skip" href="#main">{{tr $.Lang "跳转到内容"}}</a>
   <aside>
@@ -65,12 +67,20 @@
       </form>
     </div>
   </aside>
-  <div class="main-shell">
+  {{template "panelContent" .}}
+</body>
+</html>{{end}}
+
+{{define "panelContent"}}
+  <div class="main-shell" data-panel-content data-title="{{template "pageTitle" .}}" data-section="{{.Section}}">
     <header class="topbar">
       <div class="crumb">{{tr $.Lang "控制台"}} <span>/</span> <strong>{{tr $.Lang .Title}}</strong></div>
       {{template "preferences" .}}
     </header>
-    <main id="main">
+    <main id="main" tabindex="-1">
+    <p class="alert" role="alert" data-panel-status
+       data-load-error="{{tr $.Lang "无法加载页面，请重试。"}}"
+       data-submit-error="{{tr $.Lang "无法确认操作结果，请查看列表。"}}" hidden></p>
     <div class="page-heading">
       <h1>{{if .ClientActivity}}{{.Client.Name}}{{else}}{{tr $.Lang .Title}}{{end}}</h1>
       {{if ne .Section "audit"}}<div class="heading-actions">
@@ -93,8 +103,7 @@
     {{else if eq .Section "domains"}}{{template "domains" .}}{{else if eq .Section "credentials"}}{{template "credentials" .}}{{else}}{{template "clients" .}}{{end}}
     </main>
   </div>
-</body>
-</html>{{end}}
+{{end}}
 
 {{define "domains"}}
 <section class="metrics" aria-label='{{tr $.Lang "证书统计"}}' >
@@ -129,7 +138,7 @@
         <td class="result">{{if eq .Job "running"}}{{tr $.Lang "签发中"}}{{else if .Job}}{{tr $.Lang "已排队"}}<small>{{date .RunAt}}</small>{{end}}{{if .Last}}<small>{{result $.Lang .Last}}</small>{{else if not .Job}}—{{end}}</td>
         <td>
         <div class="actions"><a href="/domains?edit={{.ID}}">{{tr $.Lang "管理"}}</a>
-          {{if and .Email (not .Revoking)}}<form action="/domains/issue" method="post">
+          {{if and .Email (not .Revoking)}}<form action="/domains/issue" method="post" data-panel-submit>
             {{template "csrf" $}}
             <input type="hidden" name="id" value="{{.ID}}">
             <button class="text">{{tr $.Lang "签发"}}</button>
@@ -280,7 +289,7 @@
 
 {{define "domainForm"}}
 <h2>{{if .Editing}}{{tr $.Lang "管理 %s" .Domain.Name}}{{else}}{{tr $.Lang "添加域名"}}{{end}}</h2>{{if .Credentials}}
-<form action="/domains/save" method="post" data-domain-form>
+<form action="/domains/save" method="post" data-panel-submit data-domain-form>
   {{if .Domain.Revoking}}<fieldset disabled class="pending-fields">{{end}}
   {{template "csrf" .}}{{if .Editing}}
   <input type="hidden" name="id" value="{{.Domain.ID}}">{{end}}
@@ -322,14 +331,14 @@
   <div class="actions bottom-actions">
     {{if .Domain.Downloadable}}
       {{template "downloadZIP" (dictDomain . .Domain)}}
-      <form method="post" action="/domains/revoke" data-confirm="{{tr $.Lang "向证书机构提交吊销？提交后将停止分发当前版本并关闭自动续签。"}}">
+      <form method="post" action="/domains/revoke" data-panel-submit data-confirm="{{tr $.Lang "向证书机构提交吊销？提交后将停止分发当前版本并关闭自动续签。"}}">
         {{template "csrf" .}}
         <input type="hidden" name="id" value="{{.Domain.ID}}">
         <input type="hidden" name="version" value="{{.Domain.Version}}">
         <button class="danger">{{tr $.Lang "吊销证书"}}</button>
       </form>
     {{end}}
-    <form method="post" action="/domains/delete" data-confirm="{{tr $.Lang "删除域名及其已发布证书，并移除相关授权？"}}">
+    <form method="post" action="/domains/delete" data-panel-submit data-confirm="{{tr $.Lang "删除域名及其已发布证书，并移除相关授权？"}}">
       {{template "csrf" .}}
       <input type="hidden" name="id" value="{{.Domain.ID}}">
       <button class="danger">{{tr $.Lang "删除域名"}}</button>
@@ -348,7 +357,7 @@
 
 {{define "credentialForm"}}
 <h2>{{if .Editing}}{{tr $.Lang "管理 DNS 凭据"}}{{else}}{{tr $.Lang "添加 DNS 凭据"}}{{end}}</h2>
-<form action="/credentials/save" method="post">
+<form action="/credentials/save" method="post" data-panel-submit>
   {{template "csrf" .}}
   {{if .Editing}}
   <input type="hidden" name="id" value="{{.Credential.ID}}">{{end}}
@@ -371,7 +380,7 @@
     <button class="primary">{{tr $.Lang "保存凭据"}}</button><a href="/credentials">{{tr $.Lang "取消"}}</a>
   </div>
 </form>{{if .Editing}}
-<form class="danger-zone" method="post" action="/credentials/delete" data-confirm="{{tr $.Lang "删除这份 DNS 凭据？"}}">
+<form class="danger-zone" method="post" action="/credentials/delete" data-panel-submit data-confirm="{{tr $.Lang "删除这份 DNS 凭据？"}}">
   {{template "csrf" .}}
   <input type="hidden" name="id" value="{{.Credential.ID}}">
   <button class="danger">{{tr $.Lang "删除凭据"}}</button>
@@ -385,7 +394,7 @@
   <option value="12">{{tr $.Lang "12 个月"}}</option></select></label>{{end}}
 {{define "clientForm"}}
 <h2>{{if .Editing}}{{tr $.Lang "管理客户机"}}{{else}}{{tr $.Lang "创建客户机"}}{{end}}</h2>
-<form method="post" action="/clients/save">
+<form method="post" action="/clients/save" data-panel-submit>
   {{template "csrf" .}}{{if .Editing}}
   <input type="hidden" name="id" value="{{.Client.ID}}">{{end}}
   <label>{{tr $.Lang "客户机名称"}}<input name="name" maxlength="100" placeholder="{{tr $.Lang "例如，web-01"}}" value="{{.Client.Name}}" required></label>
@@ -404,19 +413,19 @@
 <section class="danger-zone">
   <h3>{{tr $.Lang "客户机密钥"}}</h3>
   <p>{{tr $.Lang .Client.Status}} · {{tr $.Lang "到期"}} {{date .Client.Expires}} (UTC+8)</p>
-  <form action="/clients/reset" method="post" data-confirm="{{tr $.Lang "重发后旧密钥立即失效，继续？"}}">
+  <form action="/clients/reset" method="post" data-panel-submit data-confirm="{{tr $.Lang "重发后旧密钥立即失效，继续？"}}">
     {{template "csrf" .}}
     <input type="hidden" name="id" value="{{.Client.ID}}">
     {{template "months" .}}
     <button>{{tr $.Lang "重发密钥"}}</button>
   </form>
   <div class="actions bottom-actions">{{if not .Client.Revoked}}
-    <form action="/clients/revoke" method="post" data-confirm="{{tr $.Lang "立即吊销该客户机的密钥？"}}">
+    <form action="/clients/revoke" method="post" data-panel-submit data-confirm="{{tr $.Lang "立即吊销该客户机的密钥？"}}">
       {{template "csrf" .}}
       <input type="hidden" name="id" value="{{.Client.ID}}">
       <button class="danger">{{tr $.Lang "吊销密钥"}}</button>
     </form>{{end}}
-    <form action="/clients/delete" method="post" data-confirm="{{tr $.Lang "删除这台客户机及其全部授权？"}}">
+    <form action="/clients/delete" method="post" data-panel-submit data-confirm="{{tr $.Lang "删除这台客户机及其全部授权？"}}">
       {{template "csrf" .}}
       <input type="hidden" name="id" value="{{.Client.ID}}">
       <button class="danger">{{tr $.Lang "删除客户机"}}</button>

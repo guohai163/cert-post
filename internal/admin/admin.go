@@ -35,6 +35,7 @@ var publicAssetTypes = map[string]string{
 const (
 	sessionCookie = "__Host-cert-session"
 	loginCookie   = "__Host-cert-login"
+	panelFragment = "X-CertPost-Fragment"
 )
 
 type server struct {
@@ -311,6 +312,16 @@ func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name
 	v.ChineseURL = (&url.URL{Path: path, RawQuery: query.Encode()}).String()
 	query.Set("lang", "en")
 	v.EnglishURL = (&url.URL{Path: path, RawQuery: query.Encode()}).String()
+	if name == "panel" || name == "error" {
+		w.Header().Add("Vary", panelFragment)
+		if r.Header.Get(panelFragment) == "1" {
+			if name == "panel" {
+				name = "panelContent"
+			} else {
+				name = "errorMessage"
+			}
+		}
+	}
 	var b bytes.Buffer
 	if err := s.views.ExecuteTemplate(&b, name, v); err != nil {
 		http.Error(w, translate(requestLang(r), "管理页面渲染失败"), 500)
