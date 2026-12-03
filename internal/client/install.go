@@ -105,7 +105,7 @@ func (r release) deploymentUpdates(deploy deployment) ([]deploymentFile, error) 
 		info, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
-			if _, err := os.Stat(filepath.Dir(path)); err != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 				return nil, err
 			}
 		case err != nil:

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 - 2026-12-03
+
+### Fixed
+
+- `cert-client sync` 会以 `0700` 权限递归创建自定义证书部署路径中缺失的父目录。The client now creates missing parent directories for custom certificate paths with mode `0700` during sync.
+
 ## v0.2.4 - 2026-12-03
 
 ### Changed

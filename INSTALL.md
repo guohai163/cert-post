@@ -186,13 +186,13 @@ post_sync: |
   nginx -t && nginx -s reload
 ```
 
-同步前创建自定义路径的父目录，例如 `sudo install -d -m 0750 /etc/nginx/tls/example.com`。客户端在指定路径写入权限为 `0600` 的普通 PEM 文件，续期时原地更新客户端创建的文件。容器可以单独绑定挂载这些文件。升级后首次同步会将旧符号链接替换为普通文件。如果已有容器绑定挂载了旧链接，请在同步完成后重新创建容器以挂载新文件。Nginx 的 `ssl_certificate` 与 `ssl_certificate_key` 应引用所选路径。首次配置 Nginx 可先省略 `post_sync`，同步证书后再配置并加载 Nginx。
+同步时，客户端会以 `0700` 权限递归创建部署路径中缺失的目录。客户端在指定路径写入权限为 `0600` 的普通 PEM 文件，续期时原地更新客户端创建的文件。容器可以单独绑定挂载这些文件。升级后首次同步会将旧符号链接替换为普通文件。如果已有容器绑定挂载了旧链接，请在同步完成后重新创建容器以挂载新文件。Nginx 的 `ssl_certificate` 与 `ssl_certificate_key` 应引用所选路径。首次配置 Nginx 可先省略 `post_sync`，同步证书后再配置并加载 Nginx。
 
-如果使用 systemd，先运行 `sudo systemctl edit cert-client.service`，按实际路径添加写权限，再启动定时器。以下目录应预先创建。`output_dir` 使用默认值时已具备写权限。
+如果使用 systemd，先运行 `sudo systemctl edit cert-client.service`，按实际路径添加写权限，再启动定时器。将 `ReadWritePaths` 指向已存在的证书基目录（示例假设 `/etc/nginx/tls` 已存在），客户端会在其中创建域名子目录。`output_dir` 使用默认值时已具备写权限。
 
 ```ini
 [Service]
-ReadWritePaths=/etc/nginx/tls/example.com
+ReadWritePaths=/etc/nginx/tls
 ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
 ```
 
@@ -424,13 +424,13 @@ post_sync: |
   nginx -t && nginx -s reload
 ```
 
-Create the parent directories of custom paths before syncing, for example with `sudo install -d -m 0750 /etc/nginx/tls/example.com`. The client writes regular PEM files with mode `0600` at those paths and updates the files it creates in place on renewal. Containers can bind-mount those files individually. The first sync after upgrading replaces old symlinks with regular files. After that sync, recreate any container that bind-mounted an old symlink so it mounts the new file. Point Nginx’s `ssl_certificate` and `ssl_certificate_key` to the selected paths. On first installation you can omit `post_sync`, sync the files, then configure and reload Nginx.
+During sync, the client creates missing parent directories for deployment files with mode `0700`. The client writes regular PEM files with mode `0600` at those paths and updates the files it creates in place on renewal. Containers can bind-mount those files individually. The first sync after upgrading replaces old symlinks with regular files. After that sync, recreate any container that bind-mounted an old symlink so it mounts the new file. Point Nginx’s `ssl_certificate` and `ssl_certificate_key` to the selected paths. On first installation you can omit `post_sync`, sync the files, then configure and reload Nginx.
 
-If you use systemd, create the directories and run `sudo systemctl edit cert-client.service` to allow writes to the actual paths before starting the timer. The default `output_dir` is already writable.
+With systemd, run `sudo systemctl edit cert-client.service` before starting the timer. Point `ReadWritePaths` at an existing certificate directory (this example assumes `/etc/nginx/tls` exists). The client creates domain subdirectories inside it. The default `output_dir` is already writable.
 
 ```ini
 [Service]
-ReadWritePaths=/etc/nginx/tls/example.com
+ReadWritePaths=/etc/nginx/tls
 ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
 ```
 

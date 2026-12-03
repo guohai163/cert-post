@@ -29,7 +29,7 @@ func TestSyncPublishesCompleteBatchAndRetriesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config{ServerURL: "https://example.test", OutputDir: filepath.Join(tmp, "certs"), TokenFile: tokenPath, ReloadCommand: []string{"/bin/sh", "-c", `echo reload >> "$1"; test ! -e "$2"`, "reload", reloads, block}}
-	deployedFirst := filepath.Join(tmp, "one-fullchain.pem")
+	deployedFirst := filepath.Join(tmp, "nginx-data", "tls", "one.example", "fullchain.pem")
 	cfg.Deployments = map[string]deployment{"one.example": {Fullchain: deployedFirst}}
 	raw, _ := json.Marshal(cfg)
 	configPath := filepath.Join(tmp, "config.json")

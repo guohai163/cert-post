@@ -6,7 +6,8 @@ token_file: /etc/cert-client/token
 output_dir: /var/lib/cert-client
 
 # 可选。按证书根域名指定部署文件的绝对路径。
-# 每项写入一个普通 PEM 文件，目标路径的父目录需预先创建。
+# 每项写入一个普通 PEM 文件。缺失的父目录会在同步时自动创建。
+# Sync creates missing parent directories before writing each PEM file.
 # 续期时原地更新部署文件，支持容器绑定挂载单个文件。
 # 可用字段为 cert、chain、fullchain、privkey。省略某项就使用默认路径。
 # deployments:
