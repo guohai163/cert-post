@@ -4,8 +4,9 @@ package domainlookup
 import "time"
 
 type Domain struct {
-	Name        string
-	NameServers []string
-	ExpiresAt   time.Time
-	Registrar   string
+	Name           string
+	NameServers    []string
+	ExpiresAt      time.Time
+	Registrar      string
+	RegistryExpiry bool
 }

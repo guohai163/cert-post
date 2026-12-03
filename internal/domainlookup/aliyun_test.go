@@ -30,7 +30,7 @@ func TestListAliyunPaginatesDNSAndRegistrationDomains(t *testing.T) {
 		return http.StatusOK, response
 	})
 
-	got, err := ListAliyun(t.Context(), client, "test-key", "test-secret")
+	got, err := ListAliyun(t.Context(), client, "test-key", "test-secret", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestListAliyunKeepsInventoryWithoutRegistrarPermission(t *testing.T) {
 		}
 		return http.StatusForbidden, `{"Code":"Forbidden","Message":"test-secret"}`
 	})
-	got, err := ListAliyun(t.Context(), client, "test-key", "test-secret")
+	got, err := ListAliyun(t.Context(), client, "test-key", "test-secret", true)
 	want := []Domain{{Name: "example.test", Registrar: "Alibaba Cloud"}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("domains = %v, error = %v, want %v", got, err, want)

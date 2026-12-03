@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
+var errRDAPNotFound = errors.New("RDAP record not found")
+
 // RegistrationName finds the registry-level domain, including country-code suffixes.
 func RegistrationName(name string) string {
 	suffix, icann := publicsuffix.PublicSuffix(name)
@@ -55,35 +57,77 @@ func RDAPServices(ctx context.Context, client *http.Client) (map[string]string, 
 	return result, nil
 }
 
-func RDAPExpiration(ctx context.Context, client *http.Client, base, name string) (time.Time, error) {
+func LookupRDAP(ctx context.Context, client *http.Client, base, name string) (Domain, error) {
 	var registration struct {
-		Name   string   `json:"ldhName"`
-		Status []string `json:"status"`
+		Name     string   `json:"ldhName"`
+		Status   []string `json:"status"`
+		Entities []struct {
+			Roles []string          `json:"roles"`
+			VCard []json.RawMessage `json:"vcardArray"`
+		} `json:"entities"`
 		Events []struct {
-			Action string    `json:"eventAction"`
-			Date   time.Time `json:"eventDate"`
+			Action string `json:"eventAction"`
+			Date   string `json:"eventDate"`
 		}
 	}
 	if err := readRDAP(ctx, client, strings.TrimRight(base, "/")+"/domain/"+url.PathEscape(name), &registration); err != nil {
-		return time.Time{}, err
+		if errors.Is(err, errRDAPNotFound) {
+			return Domain{}, nil
+		}
+		return Domain{}, err
 	}
 	if !strings.EqualFold(name, registration.Name) {
-		return time.Time{}, errors.New("RDAP response is for a different domain")
+		return Domain{}, errors.New("RDAP response is for a different domain")
 	}
-	var expiry time.Time
+	domain := Domain{Name: name}
+	for _, entity := range registration.Entities {
+		if slices.Contains(entity.Roles, "registrar") {
+			if registrar := rdapContactName(entity.VCard); registrar != "" {
+				domain.Registrar = registrar
+				break
+			}
+		}
+	}
+	var registrarExpiry, registryExpiry time.Time
 	for _, event := range registration.Events {
-		if event.Action == "registrar expiration" && !event.Date.IsZero() {
-			return event.Date, nil
+		date, err := time.Parse(time.RFC3339Nano, event.Date)
+		if err != nil {
+			continue
 		}
-		if event.Action == "expiration" {
-			expiry = event.Date
+		switch event.Action {
+		case "registrar expiration":
+			registrarExpiry = date
+		case "expiration":
+			registryExpiry = date
 		}
 	}
+	domain.ExpiresAt = registrarExpiry
 	// An automatic registry extension can hide an expiration at the registrar.
-	if slices.Contains(registration.Status, "auto renew period") {
-		return time.Time{}, nil
+	if registrarExpiry.IsZero() && !registryExpiry.IsZero() && !slices.Contains(registration.Status, "auto renew period") {
+		domain.ExpiresAt = registryExpiry
+		domain.RegistryExpiry = true
 	}
-	return expiry, nil
+	return domain, nil
+}
+
+func rdapContactName(vcard []json.RawMessage) string {
+	if len(vcard) != 2 {
+		return ""
+	}
+	var fields [][]json.RawMessage
+	if err := json.Unmarshal(vcard[1], &fields); err != nil {
+		return ""
+	}
+	for _, field := range fields {
+		if len(field) != 4 || string(field[0]) != `"fn"` {
+			continue
+		}
+		var name string
+		if json.Unmarshal(field[3], &name) == nil && strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+	}
+	return ""
 }
 
 func readRDAP(ctx context.Context, client *http.Client, address string, value any) error {
@@ -92,6 +136,7 @@ func readRDAP(ctx context.Context, client *http.Client, address string, value an
 		return err
 	}
 	request.Header.Set("Accept", "application/rdap+json, application/json")
+	request.Header.Set("User-Agent", "CertPost (https://github.com/guohai163/cert-post)")
 	transport := *client
 	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := transport.Do(request)
@@ -99,6 +144,9 @@ func readRDAP(ctx context.Context, client *http.Client, address string, value an
 		return err
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusNotFound {
+		return errRDAPNotFound
+	}
 	if response.StatusCode != http.StatusOK {
 		return errors.New("RDAP lookup failed")
 	}

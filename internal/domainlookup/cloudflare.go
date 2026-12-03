@@ -38,8 +38,8 @@ type cloudflareRegistration struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// ListCloudflare lists the DNS zones visible to the token and fills in any available registration details.
-func ListCloudflare(ctx context.Context, client *http.Client, token string) ([]Domain, error) {
+// ListCloudflare lists the DNS zones visible to the token, optionally with registration details.
+func ListCloudflare(ctx context.Context, client *http.Client, token string, includeRegistration bool) ([]Domain, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("missing Cloudflare API token")
 	}
@@ -69,7 +69,7 @@ func ListCloudflare(ctx context.Context, client *http.Client, token string) ([]D
 			if len(domain.NameServers) == 0 {
 				domain.NameServers = zone.NameServers
 			}
-			if zone.Account.ID != "" {
+			if includeRegistration && zone.Account.ID != "" {
 				accountZones := byAccount[zone.Account.ID]
 				if accountZones == nil {
 					accountZones = make(map[string]*Domain)

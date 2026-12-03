@@ -16,10 +16,15 @@ import (
 )
 
 type domainLookups struct {
-	client    http.Client
-	inventory lookupCache[[32]byte, []domainlookup.Domain]
-	registry  lookupCache[string, map[string]string]
-	rdap      lookupCache[string, time.Time]
+	client             http.Client
+	inventory          lookupCache[inventoryKey, []domainlookup.Domain]
+	registry           lookupCache[string, map[string]string]
+	publicRegistration lookupCache[string, domainlookup.Domain]
+}
+
+type inventoryKey struct {
+	credentialHash      [32]byte
+	includeRegistration bool
 }
 
 type lookupCache[K comparable, V any] struct {
@@ -82,6 +87,15 @@ func (c *lookupCache[K, V]) get(ctx context.Context, key K, ttl time.Duration, l
 type registrationExpiration struct {
 	Date   string `json:"date"`
 	Status string `json:"status"`
+	Source string `json:"source,omitempty"`
+}
+
+func registrationExpiryView(domain domainlookup.Domain, now time.Time) registrationExpiration {
+	expiration := expirationView(domain.ExpiresAt, now)
+	if domain.RegistryExpiry && !domain.ExpiresAt.IsZero() {
+		expiration.Source = "registry"
+	}
+	return expiration
 }
 
 func expirationView(expiry, now time.Time) registrationExpiration {
@@ -114,13 +128,22 @@ type dnsDomainInfo struct {
 	Expiration  registrationExpiration `json:"expiration"`
 }
 
+func domainInfo(item domainlookup.Domain, now time.Time) dnsDomainInfo {
+	return dnsDomainInfo{
+		Name: item.Name, NameServers: item.NameServers, Registrar: item.Registrar,
+		Expiration: registrationExpiryView(item, now),
+	}
+}
+
 func (s *server) lookupDomainData(w http.ResponseWriter, r *http.Request) {
-	id, err := idParam(r.URL.Query(), "id")
+	query := r.URL.Query()
+	id, err := idParam(query, "id")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	inventory := r.URL.Path == "/credentials/domains"
+	namesOnly := inventory && query.Get("names") == "1"
 	var provider, name string
 	var sealed []byte
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
@@ -139,19 +162,52 @@ func (s *server) lookupDomainData(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	domains, err := s.lookupInventory(ctx, provider, sealed)
+	domains, err := s.lookupInventory(ctx, provider, sealed, !namesOnly)
 	if inventory {
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
+		if namesOnly {
+			names := make([]string, 0, len(domains))
+			for _, item := range domains {
+				names = append(names, item.Name)
+			}
+			writeDomainJSON(w, struct {
+				Domains []string `json:"domains"`
+			}{names})
+			return
+		}
+		if query.Has("domain") {
+			name := query.Get("domain")
+			for _, item := range domains {
+				if item.Name != name {
+					continue
+				}
+				if item.ExpiresAt.IsZero() || item.Registrar == "" {
+					supplement, lookupErr := s.lookupPublicRegistration(ctx, domainlookup.RegistrationName(item.Name))
+					if lookupErr != nil {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+					if item.ExpiresAt.IsZero() {
+						item.ExpiresAt = supplement.ExpiresAt
+						item.RegistryExpiry = supplement.RegistryExpiry
+					}
+					if item.Registrar == "" {
+						item.Registrar = supplement.Registrar
+					}
+				}
+				writeDomainJSON(w, domainInfo(item, time.Now()))
+				return
+			}
+			http.NotFound(w, r)
+			return
+		}
 		now := time.Now()
 		result := make([]dnsDomainInfo, 0, len(domains))
 		for _, item := range domains {
-			result = append(result, dnsDomainInfo{
-				Name: item.Name, NameServers: item.NameServers, Registrar: item.Registrar,
-				Expiration: expirationView(item.ExpiresAt, now),
-			})
+			result = append(result, domainInfo(item, now))
 		}
 		writeDomainJSON(w, struct {
 			Domains []dnsDomainInfo `json:"domains"`
@@ -160,28 +216,26 @@ func (s *server) lookupDomainData(w http.ResponseWriter, r *http.Request) {
 	}
 
 	root := domainlookup.RegistrationName(name)
-	var expiry time.Time
+	var registration domainlookup.Domain
 	for _, item := range domains {
-		if item.Name == root || item.Name == name {
-			if !item.ExpiresAt.IsZero() {
-				expiry = item.ExpiresAt
-				break
-			}
+		if (item.Name == root || item.Name == name) && !item.ExpiresAt.IsZero() {
+			registration = item
+			break
 		}
 	}
-	if expiry.IsZero() && provider == "alidns" && err != nil {
+	if registration.ExpiresAt.IsZero() && provider == "alidns" && err != nil {
 		lookup, cancelLookup := context.WithTimeout(ctx, 4*time.Second)
 		defer cancelLookup()
 		if secret, secretErr := s.openDNSSecret(sealed); secretErr == nil {
-			if registration, lookupErr := domainlookup.LookupAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret, root); lookupErr == nil {
-				expiry = registration.ExpiresAt
+			if item, lookupErr := domainlookup.LookupAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret, root); lookupErr == nil {
+				registration = item
 			}
 		}
 	}
-	if expiry.IsZero() {
-		expiry = s.lookupPublicExpiration(ctx, root)
+	if registration.ExpiresAt.IsZero() {
+		registration, _ = s.lookupPublicRegistration(ctx, root)
 	}
-	writeDomainJSON(w, expirationView(expiry, time.Now()))
+	writeDomainJSON(w, registrationExpiryView(registration, time.Now()))
 }
 
 func (s *server) openDNSSecret(sealed []byte) (store.DNSSecret, error) {
@@ -194,39 +248,44 @@ func (s *server) openDNSSecret(sealed []byte) (store.DNSSecret, error) {
 	return secret, err
 }
 
-func (s *server) lookupInventory(ctx context.Context, provider string, sealed []byte) ([]domainlookup.Domain, error) {
-	return s.domainLookup.inventory.get(ctx, sha256.Sum256(sealed), 5*time.Minute, func(lookup context.Context) ([]domainlookup.Domain, error) {
+func (s *server) lookupInventory(ctx context.Context, provider string, sealed []byte, includeRegistration bool) ([]domainlookup.Domain, error) {
+	key := inventoryKey{credentialHash: sha256.Sum256(sealed), includeRegistration: includeRegistration}
+	return s.domainLookup.inventory.get(ctx, key, 5*time.Minute, func(lookup context.Context) ([]domainlookup.Domain, error) {
 		secret, err := s.openDNSSecret(sealed)
 		if err != nil {
 			return nil, err
 		}
 		if provider == "cloudflare" {
-			return domainlookup.ListCloudflare(lookup, &s.domainLookup.client, secret.Token)
+			return domainlookup.ListCloudflare(lookup, &s.domainLookup.client, secret.Token, includeRegistration)
 		}
-		return domainlookup.ListAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret)
+		return domainlookup.ListAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret, includeRegistration)
 	})
 }
 
-func (s *server) lookupPublicExpiration(ctx context.Context, name string) time.Time {
-	expiry, _ := s.domainLookup.rdap.get(ctx, name, time.Hour, func(lookup context.Context) (time.Time, error) {
+func (s *server) lookupPublicRegistration(ctx context.Context, name string) (domainlookup.Domain, error) {
+	return s.domainLookup.publicRegistration.get(ctx, name, time.Hour, func(lookup context.Context) (domainlookup.Domain, error) {
+		if strings.HasSuffix(name, ".cn") {
+			domain, err := domainlookup.LookupCNNIC(lookup, name)
+			domain.RegistryExpiry = !domain.ExpiresAt.IsZero()
+			return domain, err
+		}
 		endpoints, err := s.domainLookup.registry.get(lookup, "", 24*time.Hour, func(bootstrap context.Context) (map[string]string, error) {
 			return domainlookup.RDAPServices(bootstrap, &s.domainLookup.client)
 		})
 		if err != nil {
-			return time.Time{}, err
+			return domainlookup.Domain{}, err
 		}
 		_, tld, _ := strings.Cut(name, ".")
 		for {
 			if base := endpoints[tld]; base != "" {
-				return domainlookup.RDAPExpiration(lookup, &s.domainLookup.client, base, name)
+				return domainlookup.LookupRDAP(lookup, &s.domainLookup.client, base, name)
 			}
 			var found bool
 			if _, tld, found = strings.Cut(tld, "."); !found {
-				return time.Time{}, nil
+				return domainlookup.Domain{}, nil
 			}
 		}
 	})
-	return expiry
 }
 
 func writeDomainJSON(w http.ResponseWriter, value any) {

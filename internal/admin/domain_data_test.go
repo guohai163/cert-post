@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -16,19 +17,24 @@ func TestDomainDataUsesCredentialInventory(t *testing.T) {
 	_, browser := setup(t)
 	const token = "test-inventory-token"
 	const inventoryPath = "/credentials/domains?id=1"
+	const namesPath = inventoryPath + "&names=1"
 	const expirationPath = "/domains/expiration?id=1"
 	responses := map[string]string{
 		"/client/v4/zones": `{"success":true,"result":[{"name":"example.com","name_servers":["ns.example.net"],"account":{"id":"test-account"}},{"name":"elsewhere.net","account":{"id":"test-account"}}]}`,
 		"/client/v4/accounts/test-account/registrar/registrations": `{"success":true,"result":[{"domain_name":"example.com","expires_at":"2099-01-02T17:30:00Z"}]}`,
 	}
+	var registrarRequests atomic.Int32
 	browser.h.(*server).domainLookup.client.Transport = lookupTransport(func(request *http.Request) (*http.Response, error) {
+		if strings.Contains(request.URL.Path, "/registrar/") {
+			registrarRequests.Add(1)
+		}
 		body, knownPath := responses[request.URL.Path]
 		if !knownPath || request.Method != http.MethodGet || request.URL.Host != "api.cloudflare.com" || request.Header.Get("Authorization") != "Bearer "+token {
 			return nil, errors.New("unexpected domain provider request")
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	for _, path := range []string{inventoryPath, expirationPath} {
+	for _, path := range []string{inventoryPath, namesPath, expirationPath} {
 		browser.request(http.MethodGet, path, nil, http.StatusSeeOther)
 		if browser.location != "/login" {
 			t.Fatalf("unauthenticated %s redirected to %s", path, browser.location)
@@ -37,14 +43,28 @@ func TestDomainDataUsesCredentialInventory(t *testing.T) {
 	browser.authenticate()
 	browser.post("/credentials/save", url.Values{"name": {"test"}, "provider": {"cloudflare"}, "token": {token}}, http.StatusSeeOther)
 	browser.post("/domains/save", url.Values{"name": {"app.example.com"}, "credential_id": {"1"}, "acme_email": {"ops@example.com"}}, http.StatusSeeOther)
-	for _, path := range []string{inventoryPath, expirationPath} {
+	for _, path := range []string{inventoryPath, namesPath, expirationPath} {
 		browser.request(http.MethodPost, path, nil, http.StatusMethodNotAllowed)
+	}
+
+	var names struct {
+		Domains []string `json:"domains"`
+	}
+	body := browser.request(http.MethodGet, namesPath, nil, http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &names); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"elsewhere.net", "example.com"}; !reflect.DeepEqual(names.Domains, want) {
+		t.Fatalf("domain names = %v, want %v", names.Domains, want)
+	}
+	if got := registrarRequests.Load(); got != 0 {
+		t.Fatalf("listing domain names made %d registrar requests", got)
 	}
 
 	var inventory struct {
 		Domains []dnsDomainInfo `json:"domains"`
 	}
-	body := browser.request(http.MethodGet, inventoryPath, nil, http.StatusOK)
+	body = browser.request(http.MethodGet, inventoryPath, nil, http.StatusOK)
 	if err := json.Unmarshal([]byte(body), &inventory); err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +103,67 @@ func TestCredentialDomainInventoryFailureDoesNotReturnEmptyList(t *testing.T) {
 	body := browser.request(http.MethodGet, "/credentials/domains?id=1", nil, http.StatusBadGateway)
 	if strings.Contains(body, `"domains"`) || strings.Contains(body, token) {
 		t.Fatal("failed lookup returned domain data or a credential")
+	}
+}
+
+func TestCredentialDomainDetailsLimitPublicRDAPToVisibleDomains(t *testing.T) {
+	_, browser := setup(t)
+	const token = "test-rdap-credential-token"
+	const inventoryPath = "/credentials/domains?id=1"
+	var publicRequests atomic.Int32
+	browser.h.(*server).domainLookup.client.Transport = lookupTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host != "api.cloudflare.com" {
+			publicRequests.Add(1)
+			if request.Header.Get("Authorization") != "" || request.Header.Get("Cookie") != "" {
+				return nil, errors.New("public RDAP request included credentials")
+			}
+		}
+		var body string
+		switch request.URL.Host + request.URL.Path {
+		case "api.cloudflare.com/client/v4/zones":
+			body = `{"success":true,"result":[{"name":"example.org","name_servers":["ns.example.net"],"account":{"id":"test-account"}}]}`
+		case "api.cloudflare.com/client/v4/accounts/test-account/registrar/registrations":
+			return &http.Response{StatusCode: http.StatusForbidden, Body: io.NopCloser(strings.NewReader(`{"success":false}`))}, nil
+		case "data.iana.org/rdap/dns.json":
+			body = `{"services":[[["org"],["https://rdap.example.test/registry/"]]]}`
+		case "rdap.example.test/registry/domain/example.org":
+			body = `{"ldhName":"EXAMPLE.ORG","events":[{"eventAction":"expiration","eventDate":"2099-01-02T17:30:00Z"}],"entities":[{"roles":["registrar"],"vcardArray":["vcard",[["fn",{},"text","Example Registrar"]]]}]}`
+		default:
+			return nil, errors.New("unexpected domain provider request")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	browser.authenticate()
+	browser.post("/credentials/save", url.Values{"name": {"test"}, "provider": {"cloudflare"}, "token": {token}}, http.StatusSeeOther)
+
+	var inventory struct {
+		Domains []dnsDomainInfo `json:"domains"`
+	}
+	body := browser.request(http.MethodGet, inventoryPath, nil, http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &inventory); err != nil {
+		t.Fatal(err)
+	}
+	want := dnsDomainInfo{Name: "example.org", NameServers: []string{"ns.example.net"}, Expiration: registrationExpiration{Status: "unknown"}}
+	if len(inventory.Domains) != 1 || !reflect.DeepEqual(inventory.Domains[0], want) {
+		t.Fatalf("inventory = %+v, want only %+v", inventory.Domains, want)
+	}
+	browser.request(http.MethodGet, inventoryPath+"&domain=unrelated.org", nil, http.StatusNotFound)
+	if got := publicRequests.Load(); got != 0 {
+		t.Fatalf("made %d public requests before requesting a visible domain", got)
+	}
+
+	var details dnsDomainInfo
+	body = browser.request(http.MethodGet, inventoryPath+"&domain=example.org", nil, http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &details); err != nil {
+		t.Fatal(err)
+	}
+	want.Registrar = "Example Registrar"
+	want.Expiration = registrationExpiration{Date: "2099-01-03 01:30", Status: "normal", Source: "registry"}
+	if !reflect.DeepEqual(details, want) {
+		t.Errorf("details = %+v, want %+v", details, want)
+	}
+	if got := publicRequests.Load(); got != 2 {
+		t.Errorf("made %d public requests, want 2 for IANA discovery and RDAP lookup", got)
 	}
 }
 

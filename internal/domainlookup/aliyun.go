@@ -22,9 +22,9 @@ const aliyunPageSize = 100
 var errAliyunDNS = errors.New("could not list Alibaba Cloud DNS domains")
 var errAliyunRegistrar = errors.New("could not read Alibaba Cloud domain registrations")
 
-// ListAliyun lists domains hosted in AliDNS and adds registration details when
-// the same RAM identity can also read the domain registration service.
-func ListAliyun(ctx context.Context, client *http.Client, accessKey, secret string) ([]Domain, error) {
+// ListAliyun lists domains hosted in AliDNS, optionally with registration details
+// if the RAM identity can read the registration service.
+func ListAliyun(ctx context.Context, client *http.Client, accessKey, secret string, includeRegistration bool) ([]Domain, error) {
 	if accessKey == "" || secret == "" {
 		return nil, errAliyunDNS
 	}
@@ -81,7 +81,7 @@ func ListAliyun(ctx context.Context, client *http.Client, accessKey, secret stri
 		}
 	}
 
-	if len(byName) > 0 {
+	if includeRegistration && len(byName) > 0 {
 		registrations, _ := aliyunRegistrations(ctx, client, accessKey, secret, "")
 		for name, registration := range registrations {
 			if domain, ok := byName[name]; ok {

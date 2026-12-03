@@ -73,6 +73,71 @@ for (const lookup of document.querySelectorAll("[data-ip-lookup]")) {
   });
 }
 
+const domainForm = document.querySelector("[data-domain-form]");
+if (domainForm) {
+  const credential = domainForm.elements.namedItem("credential_id");
+  const domainInput = domainForm.elements.namedItem("name");
+  const suggestions = domainForm.querySelector(".domain-suggestions");
+  const status = suggestions.querySelector("[role=status]");
+  const list = suggestions.querySelector("ul");
+  let lookup;
+  let suggestedName;
+
+  async function loadSuggestions() {
+    lookup?.abort();
+    if (suggestedName && domainInput.value === suggestedName) domainInput.value = "";
+    suggestedName = undefined;
+    list.hidden = true;
+    list.replaceChildren();
+    if (!credential.value) {
+      status.textContent = status.dataset.prompt;
+      return;
+    }
+
+    lookup = new AbortController();
+    const { signal } = lookup;
+    status.textContent = status.dataset.loading;
+    try {
+      const query = new URLSearchParams({ id: credential.value, names: "1" });
+      const response = await fetch(`/credentials/domains?${query}`, {
+        signal,
+        redirect: "error",
+        headers: { Accept: "application/json" }
+      });
+      if (!response.ok) throw new Error();
+      const { domains } = await response.json();
+      if (signal.aborted) return;
+
+      const items = document.createDocumentFragment();
+      for (const name of domains) {
+        const item = document.createElement("li");
+        const choice = document.createElement(domainInput ? "button" : "span");
+        choice.className = "mono";
+        choice.textContent = name;
+        if (domainInput) {
+          choice.type = "button";
+          choice.addEventListener("click", () => {
+            domainInput.value = name;
+            suggestedName = name;
+            domainInput.focus();
+          });
+        }
+        item.append(choice);
+        items.append(item);
+      }
+      list.append(items);
+      list.hidden = domains.length === 0;
+      status.textContent = list.hidden ? status.dataset.empty : "";
+    } catch {
+      if (!signal.aborted) status.textContent = status.dataset.error;
+    }
+  }
+
+  suggestions.hidden = false;
+  credential.addEventListener("change", loadSuggestions);
+  loadSuggestions();
+}
+
 const domainLookup = document.querySelector("[data-domain-lookup]");
 if (domainLookup) {
   const labels = domainLookup.dataset;
@@ -83,6 +148,30 @@ if (domainLookup) {
     ["expired", labels.statusExpired]
   ]);
   const dialog = domainLookup.querySelector("dialog");
+  const waiting = [];
+  let activeRequests = 0;
+  let currentDialog;
+
+  async function fetchDomainJSON(url, canLoad = () => true) {
+    if (activeRequests < 4) {
+      activeRequests++;
+    } else {
+      await new Promise(resolve => waiting.push(resolve));
+    }
+    try {
+      if (!canLoad()) return null;
+      const response = await fetch(url, {
+        redirect: "error",
+        headers: { Accept: "application/json" }
+      });
+      if (!response.ok) throw new Error();
+      return await response.json();
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else activeRequests--;
+    }
+  }
 
   function renderExpiration(cell, expiration) {
     const badge = document.createElement("span");
@@ -97,16 +186,46 @@ if (domainLookup) {
     badge.textContent = expiration.date;
     const description = document.createElement("small");
     description.textContent = status;
+    if (expiration.source === "registry") {
+      description.textContent += ` · ${labels.registrySource}`;
+      badge.title = labels.registrySourceHint;
+    }
     cell.replaceChildren(badge, description);
   }
 
-  function showDomains(title, domains) {
-    dialog.querySelector("h2").textContent = title;
+  function renderDomainDetails(row, domain) {
+    row.cells[2].textContent = domain.registrar || "—";
+    renderExpiration(row.cells[3], domain.expiration);
+  }
+
+  function lookupDomainDetails(item, inventory, canLoad) {
+    if (!item.request) {
+      item.request = fetchDomainJSON(`${inventory}&domain=${encodeURIComponent(item.domain.name)}`, canLoad)
+        .then(details => {
+          if (details) {
+            item.domain = details;
+            item.detailsLoaded = true;
+          }
+        })
+        .finally(() => { item.request = null; });
+    }
+    return item.request;
+  }
+
+  async function showDomains(button, inventory, items) {
+    const opening = { button };
+    currentDialog = opening;
+    const isCurrent = () => dialog.open && currentDialog === opening;
+    const canLoad = () => dialog.open && currentDialog.button === button;
+    dialog.querySelector("h2").textContent = button.dataset.title;
     const list = dialog.querySelector("[data-credential-domain-list]");
-    list.hidden = domains.length === 0;
+    const lookupStatus = dialog.querySelector("[data-domain-details-status]");
+    list.hidden = items.length === 0;
     dialog.querySelector("[data-domain-count-empty]").hidden = !list.hidden;
     const rows = document.createDocumentFragment();
-    for (const domain of domains) {
+    const pending = [];
+    for (const item of items) {
+      const { domain } = item;
       const row = document.createElement("tr");
       const name = row.insertCell();
       name.className = "mono";
@@ -114,12 +233,26 @@ if (domainLookup) {
       const nameServers = row.insertCell();
       nameServers.className = "mono domain-name-servers";
       nameServers.textContent = domain.nameServers?.join("\n") || "—";
-      row.insertCell().textContent = domain.registrar || "—";
-      renderExpiration(row.insertCell(), domain.expiration);
+      row.insertCell();
+      row.insertCell();
+      renderDomainDetails(row, domain);
       rows.append(row);
+      if (!item.detailsLoaded) pending.push({ row, item });
     }
     list.querySelector("tbody").replaceChildren(rows);
-    dialog.showModal();
+    lookupStatus.textContent = pending.length ? labels.detailsLoading : "";
+    if (!dialog.open) dialog.showModal();
+
+    let failed = false;
+    await Promise.all(pending.map(async ({ row, item }) => {
+      try {
+        await lookupDomainDetails(item, inventory, canLoad);
+        if (isCurrent() && item.detailsLoaded) renderDomainDetails(row, item.domain);
+      } catch {
+        failed = true;
+      }
+    }));
+    if (isCurrent()) lookupStatus.textContent = failed ? labels.detailsError : "";
   }
 
   async function loadDomainData(cell) {
@@ -127,20 +260,16 @@ if (domainLookup) {
     const message = cell.querySelector("small");
     message.textContent = labels.loading;
     try {
-      const response = await fetch(inventory || cell.dataset.registrationExpiration, {
-        redirect: "error",
-        headers: { Accept: "application/json" }
-      });
-      if (!response.ok) throw new Error();
-      const data = await response.json();
+      const data = await fetchDomainJSON(inventory || cell.dataset.registrationExpiration);
       if (!inventory) {
         renderExpiration(cell, data);
         return;
       }
       const count = cell.querySelector("[data-domain-count]");
-      count.textContent = data.domains.length;
-      count.setAttribute("aria-label", `${count.dataset.title} (${data.domains.length})`);
-      count.addEventListener("click", () => showDomains(count.dataset.title, data.domains));
+      const items = data.domains.map(domain => ({ domain, detailsLoaded: Boolean(domain.registrar && domain.expiration?.date) }));
+      count.textContent = items.length;
+      count.setAttribute("aria-label", `${count.dataset.title} (${items.length})`);
+      count.addEventListener("click", () => showDomains(count, inventory, items));
       count.hidden = false;
       message.hidden = true;
     } catch {
@@ -153,14 +282,9 @@ if (domainLookup) {
     }
   }
 
-  const queue = [...domainLookup.querySelectorAll("[data-credential-domains], [data-registration-expiration]")];
-  let next = 0;
-  async function loadDomainRows() {
-    while (next < queue.length) {
-      await loadDomainData(queue[next++]);
-    }
+  for (const cell of domainLookup.querySelectorAll("[data-credential-domains], [data-registration-expiration]")) {
+    loadDomainData(cell);
   }
-  for (let i = 0; i < Math.min(4, queue.length); i++) loadDomainRows();
 }
 
 const theme = document.getElementById("theme");

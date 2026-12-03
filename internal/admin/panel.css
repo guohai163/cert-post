@@ -241,6 +241,41 @@ fieldset { padding: 4px 12px 6px; border: 1px solid var(--border); border-radius
 legend { padding: 0 4px; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 input[type="checkbox"] { width: 16px; height: 16px; flex: none; }
+.domain-form-layout { display: grid; margin-top: 13px; }
+.domain-form-layout > label { min-width: 0; margin: 0 0 9px; }
+.domain-suggestions {
+  align-self: start;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--subtle);
+}
+.domain-suggestions p:not(:empty) { margin-top: 4px; }
+.domain-suggestions ul { max-height: 13rem; overflow: auto; list-style: none; margin: 4px -4px 0; padding: 4px; }
+.domain-suggestions li { overflow-wrap: anywhere; }
+.domain-suggestions li > span { display: block; padding: 4px 7px; }
+.domain-suggestions li > button {
+  display: block;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.domain-suggestions li > button:hover { background: var(--hover); }
+@media (min-width: 850px) {
+  .domain-form-layout:has(.domain-suggestions:not([hidden])) {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-rows: auto 1fr;
+    column-gap: 22px;
+  }
+  .domain-suggestions { grid-area: 1 / 2 / span 2; }
+}
 .form-actions, .bottom-actions { margin-top: 19px; }
 .danger-zone { margin-top: 24px; padding-top: 17px; border-top: 1px solid var(--border); }
 .danger { color: var(--danger); }

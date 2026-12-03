@@ -38,7 +38,7 @@ func TestListCloudflarePaginatesAndKeepsZonesWithoutRegistrarAccess(t *testing.T
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	domains, err := ListCloudflare(t.Context(), client, token)
+	domains, err := ListCloudflare(t.Context(), client, token, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestListCloudflareRedactsTransportError(t *testing.T) {
 	client := &http.Client{Transport: cloudflareTestTransport(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New(token)
 	})}
-	_, err := ListCloudflare(t.Context(), client, token)
+	_, err := ListCloudflare(t.Context(), client, token, true)
 	if err == nil || strings.Contains(err.Error(), token) {
 		t.Fatal("expected an error without the supplied credential")
 	}
