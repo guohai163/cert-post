@@ -35,15 +35,16 @@ const (
 )
 
 type server struct {
-	store     *store.Store
-	key       [32]byte
-	views     *template.Template
-	trusted   requestip.Proxies
-	ipLookup  http.Client
-	mu        sync.Mutex
-	sessions  map[string]session
-	attempts  map[string]attempt
-	nextSweep time.Time
+	store        *store.Store
+	key          [32]byte
+	views        *template.Template
+	trusted      requestip.Proxies
+	ipLookup     http.Client
+	domainLookup domainLookups
+	mu           sync.Mutex
+	sessions     map[string]session
+	attempts     map[string]attempt
+	nextSweep    time.Time
 }
 
 type keyReceipt struct {
@@ -161,6 +162,15 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if path == "/credentials/domains" || path == "/domains/expiration" {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, translate(requestLang(r), "不支持此请求方式"), http.StatusMethodNotAllowed)
+			return
+		}
+		s.lookupDomainData(w, r)
+		return
+	}
 	ipLookup := path == "/audit/ip-lookup" || path == "/clients/ip-lookup"
 	if ipLookup && r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -199,7 +209,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func panelPath(path string) bool {
 	switch path {
-	case "/", "/login", "/logout", "/domains", "/credentials", "/clients", "/audit", "/audit/ip-lookup", "/clients/ip-lookup":
+	case "/", "/login", "/logout", "/domains", "/domains/expiration", "/credentials", "/credentials/domains", "/clients", "/clients/ip-lookup", "/audit", "/audit/ip-lookup":
 		return true
 	}
 	section, action, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")

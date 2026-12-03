@@ -103,12 +103,13 @@
   </div>
 </section>
 {{if .Domains}}
-<div class="table-wrap">
+<div class="table-wrap" data-domain-lookup {{template "domainLookupLabels" .}}>
   <table>
     <caption>{{tr $.Lang "证书列表"}}</caption>
     <thead>
       <tr>
         <th>{{tr $.Lang "域名与覆盖范围"}}</th>
+        <th>{{tr $.Lang "域名注册到期"}}</th>
         <th>{{tr $.Lang "证书状态"}}</th>
         <th>{{tr $.Lang "续签计划"}}</th>
         <th>{{tr $.Lang "最近签发"}}</th>
@@ -119,6 +120,7 @@
       {{range .Domains}}
       <tr>
         <td><strong class="mono">{{.Name}}</strong><small class="mono">*.{{.Name}}</small><small>{{.Credential}}</small></td>
+        <td data-registration-expiration="/domains/expiration?id={{.ID}}"><small>—</small></td>
         <td><span class="pill {{if eq .Status "有效"}}ok{{end}}">{{tr $.Lang .Status}}</span>{{if .NotAfter}}<small>{{tr $.Lang "到期"}} {{date .NotAfter}}</small>{{end}}{{if .RevokeAttempts}}{{if .Revoking}}<small>{{tr $.Lang "等待重试"}} · {{date .RevokeRetry}}</small>{{end}}{{end}}</td>
         <td>{{if not .Email}}<a href="/domains?edit={{.ID}}">{{tr $.Lang "配置 ACME 联系邮箱"}}</a>{{else if .Auto}}{{tr $.Lang "自动续签"}}<small>{{if .RenewAt}}{{date .RenewAt}}{{else}}{{tr $.Lang "等待首次签发"}}{{end}}</small>{{else}}{{tr $.Lang "手动签发"}}{{end}}</td>
         <td class="result">{{if eq .Job "running"}}{{tr $.Lang "签发中"}}{{else if .Job}}{{tr $.Lang "已排队"}}<small>{{date .RunAt}}</small>{{end}}{{if .Last}}<small>{{result $.Lang .Last}}</small>{{else if not .Job}}—{{end}}</td>
@@ -141,7 +143,7 @@
   <p>{{tr $.Lang "先添加 DNS 凭据，再绑定要签发证书的域名。"}}</p><a href="/credentials?new=1">{{tr $.Lang "配置 DNS 凭据"}} →</a>{{end}}</div>{{end}}{{end}}
 
 {{define "credentials"}}{{if .Credentials}}
-<div class="table-wrap">
+<div class="table-wrap" data-domain-lookup {{template "domainLookupLabels" .}}>
   <table>
     <caption>{{tr $.Lang "已保存的 DNS 凭据"}}</caption>
     <thead>
@@ -149,6 +151,7 @@
         <th>{{tr $.Lang "凭据名称"}}</th>
         <th>{{tr $.Lang "服务商"}}</th>
         <th>{{tr $.Lang "绑定域名"}}</th>
+        <th>{{tr $.Lang "服务商域名数"}}</th>
         <th>{{tr $.Lang "操作"}}</th>
       </tr>
     </thead>
@@ -157,15 +160,47 @@
         <td><strong>{{.Name}}</strong></td>
         <td>{{if eq .Provider "cloudflare"}}Cloudflare{{else}}{{tr $.Lang "阿里云 DNS"}}{{end}}</td>
         <td>{{.Uses}}</td>
+        <td data-credential-domains="/credentials/domains?id={{.ID}}" data-error-hint='{{if eq .Provider "cloudflare"}}{{tr $.Lang "请检查 Token 的 Zone Read 权限和授权范围，再刷新重试。"}}{{else}}{{tr $.Lang "请检查 AccessKey 的 alidns:DescribeDomains 权限，再刷新重试。"}}{{end}}'>
+          <small>—</small>
+          <button type="button" class="text domain-count" data-domain-count data-title='{{tr $.Lang "%s 的服务商域名" .Name}}' aria-haspopup="dialog" aria-controls="credential-domains" hidden></button>
+        </td>
         <td><a href="/credentials?edit={{.ID}}">{{tr $.Lang "管理"}}</a></td>
       </tr>{{end}}
     </tbody>
   </table>
+  <dialog id="credential-domains" class="domain-dialog" aria-labelledby="credential-domains-title">
+    <div class="domain-dialog-heading">
+      <h2 id="credential-domains-title"></h2>
+      <form method="dialog"><button autofocus>{{tr $.Lang "关闭"}}</button></form>
+    </div>
+    <p data-domain-count-empty hidden>{{tr $.Lang "该凭据下暂无服务商域名。"}}</p>
+    <div class="table-wrap" data-credential-domain-list>
+      <table>
+        <thead><tr>
+          <th scope="col">{{tr $.Lang "域名"}}</th>
+          <th scope="col">{{tr $.Lang "名称服务器"}}</th>
+          <th scope="col">{{tr $.Lang "注册商"}}</th>
+          <th scope="col">{{tr $.Lang "域名注册到期"}}</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </dialog>
 </div>{{else}}
 <div class="empty"><span class="empty-icon key-icon" aria-hidden="true"></span>
   <h2>{{tr $.Lang "暂无 DNS 凭据"}}</h2>
   <p>{{tr $.Lang "添加服务商凭据，用于在域名验证期间管理 TXT 记录。"}}</p><a href="/credentials?new=1">{{tr $.Lang "添加第一份凭据"}} →</a>
 </div>{{end}}{{end}}
+
+{{define "domainLookupLabels"}}
+  data-loading='{{tr $.Lang "查询中…"}}'
+  data-list-error='{{tr $.Lang "无法查询域名列表"}}'
+  data-status-normal='{{tr $.Lang "有效"}}'
+  data-status-upcoming='{{tr $.Lang "剩余不到 6 个月"}}'
+  data-status-soon='{{tr $.Lang "剩余不到 1 个月"}}'
+  data-status-expired='{{tr $.Lang "已过期"}}'
+  data-status-unknown='{{tr $.Lang "到期时间未知"}}'
+{{end}}
 
 {{define "clients"}}{{if .Clients}}
 <div class="table-wrap">

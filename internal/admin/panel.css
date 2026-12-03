@@ -16,6 +16,8 @@
   --positive-bg: #edf6f0;
   --warning: #795a13;
   --warning-bg: #fbf6e9;
+  --orange: #9a4407;
+  --orange-bg: #fff2e6;
   --danger: #a73030;
   --danger-bg: #fdf0f0;
   color: var(--text);
@@ -41,6 +43,8 @@
   --positive-bg: #203329;
   --warning: #e0be74;
   --warning-bg: #39321f;
+  --orange: #f5b17c;
+  --orange-bg: #402c1e;
   --danger: #efa0a0;
   --danger-bg: #3a2626;
 }
@@ -185,6 +189,36 @@ td strong { font-weight: 600; }
 .result { min-width: 7em; max-width: 24em; overflow-wrap: anywhere; }
 .pill { display: inline-block; border-radius: 1rem; padding: 2px 8px; background: var(--warning-bg); color: var(--warning); font-size: 12px; }
 .pill.ok { background: var(--positive-bg); color: var(--positive); }
+.domain-count { min-width: 2rem; min-height: 1.5rem; text-decoration: underline; text-underline-offset: 3px; font-variant-numeric: tabular-nums; }
+.domain-count[hidden] { display: none; }
+.domain-dialog {
+  width: min(50rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+}
+.domain-dialog::backdrop { background: rgb(0 0 0 / 45%); }
+.domain-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
+.domain-dialog-heading { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.domain-dialog-heading h2 { overflow-wrap: anywhere; }
+.domain-dialog table { min-width: 34rem; }
+.domain-name-servers { white-space: pre-line; }
+.registration-expiration { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.registration-expiration.normal { background: var(--positive-bg); color: var(--positive); }
+.registration-expiration.upcoming { background: var(--orange-bg); color: var(--orange); }
+.registration-expiration.soon, .registration-expiration.expired { background: var(--danger-bg); color: var(--danger); }
+.registration-expiration.expired { animation: expiration-pulse 2s ease-out 2; }
+.registration-expiration.unknown { background: var(--subtle); color: var(--muted); }
+@keyframes expiration-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  45% { box-shadow: 0 0 0 2px var(--danger); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .registration-expiration.expired { animation: none; }
+}
 .empty { padding: clamp(30px, 6vw, 66px) 20px; text-align: center; }
 .empty-icon { margin-bottom: 12px; color: var(--muted); }
 .empty p, .editor > p, .login-intro p, .reveal p, .danger-zone p { margin: 5px 0 12px; }
