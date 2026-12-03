@@ -63,25 +63,25 @@ func readConfig(path string) (config, error) {
 		decoder = yamlDecoder
 	}
 	if err := decoder.Decode(&cfg); err != nil {
-		return cfg, fmt.Errorf("读取客户端配置失败: %w", err)
+		return cfg, fmt.Errorf("failed to read client configuration: %w", err)
 	}
 	if decoder.Decode(new(any)) != io.EOF {
-		return cfg, errors.New("配置文件必须包含单个文档")
+		return cfg, errors.New("configuration file must contain exactly one document")
 	}
 	u, err := url.Parse(cfg.ServerURL)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return cfg, errors.New("server_url 必须是 HTTPS 地址")
+		return cfg, errors.New("server_url must be an HTTPS URL")
 	}
 	cfg.ServerURL = strings.TrimRight(cfg.ServerURL, "/")
 	if !filepath.IsAbs(cfg.OutputDir) || !filepath.IsAbs(cfg.TokenFile) {
-		return cfg, errors.New("output_dir 和 token_file 必须为绝对路径")
+		return cfg, errors.New("output_dir and token_file must be absolute paths")
 	}
 	cfg.OutputDir = filepath.Clean(cfg.OutputDir)
 	if len(cfg.ReloadCommand) > 0 && !filepath.IsAbs(cfg.ReloadCommand[0]) {
-		return cfg, errors.New("reload_command 第一项必须为可执行文件的绝对路径")
+		return cfg, errors.New("the first element of reload_command must be an absolute path to an executable")
 	}
 	if len(cfg.ReloadCommand) > 0 && strings.TrimSpace(cfg.PostSync) != "" {
-		return cfg, errors.New("post_sync 和 reload_command 只能配置其中一个")
+		return cfg, errors.New("configure only one of post_sync and reload_command")
 	}
 	absPath, err := filepath.Abs(path)
 	if err != nil {
@@ -91,7 +91,7 @@ func readConfig(path string) (config, error) {
 	for domain, deploy := range cfg.Deployments {
 		canonical, err := protocol.NormalizeDomain(domain)
 		if err != nil || canonical != domain {
-			return cfg, fmt.Errorf("deployments 需要证书根域名: %q", domain)
+			return cfg, fmt.Errorf("deployments must use the certificate's base domain: %q", domain)
 		}
 		for _, file := range deploy.files() {
 			if file.path == "" {
@@ -100,7 +100,7 @@ func readConfig(path string) (config, error) {
 			target := filepath.Clean(file.path)
 			if !filepath.IsAbs(file.path) || target == "/" || paths[target] || target == cfg.OutputDir ||
 				strings.HasPrefix(target, strings.TrimRight(cfg.OutputDir, "/")+"/") {
-				return cfg, fmt.Errorf("证书部署路径无效或冲突: %q", file.path)
+				return cfg, fmt.Errorf("invalid or conflicting certificate deployment path: %q", file.path)
 			}
 			paths[target] = true
 		}

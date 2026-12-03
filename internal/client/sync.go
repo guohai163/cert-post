@@ -41,7 +41,7 @@ func (a api) request(ctx context.Context, method, path string) (*http.Response, 
 	req.Header.Set("Accept", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("访问证书服务失败: %w", err)
+		return nil, fmt.Errorf("certificate server request failed: %w", err)
 	}
 	return resp, nil
 }
@@ -54,18 +54,18 @@ func (a api) get(ctx context.Context, path string, dst any) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		// Response bodies and headers may contain credentials.
-		return fmt.Errorf("证书服务返回 HTTP %d", resp.StatusCode)
+		return fmt.Errorf("certificate server returned HTTP %d", resp.StatusCode)
 	}
 	const limit = 8 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return fmt.Errorf("读取证书服务响应失败: %w", err)
+		return fmt.Errorf("failed to read the certificate server response: %w", err)
 	}
 	if len(body) > limit {
-		return errors.New("证书服务响应过大")
+		return errors.New("certificate server response is too large")
 	}
 	if err := json.Unmarshal(body, dst); err != nil {
-		return errors.New("证书服务响应格式无效")
+		return errors.New("invalid certificate server response format")
 	}
 	return nil
 }
@@ -77,7 +77,7 @@ func connect(cfg config) (api, error) {
 	}
 	token := strings.TrimSpace(string(key))
 	if !isDigest(token) {
-		return api{}, errors.New("客户机密钥格式无效")
+		return api{}, errors.New("invalid client token format")
 	}
 	return api{base: cfg.ServerURL, token: token, client: &http.Client{
 		Timeout: 45 * time.Second,
@@ -103,7 +103,7 @@ func Heartbeat(ctx context.Context, configPath string) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
-		return fmt.Errorf("心跳请求返回 HTTP %d", resp.StatusCode)
+		return fmt.Errorf("heartbeat request returned HTTP %d", resp.StatusCode)
 	}
 	return nil
 }
@@ -129,7 +129,7 @@ func Sync(ctx context.Context, configPath string) error {
 	}
 	defer dir.Close()
 	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return fmt.Errorf("无法独占证书目录，可能已有同步任务: %w", err)
+		return fmt.Errorf("could not lock the certificate directory (another sync may be running): %w", err)
 	}
 	return syncCertificates(ctx, cfg, a)
 }
@@ -142,53 +142,54 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 		return err
 	}
 	if list.Certificates == nil {
-		return errors.New("缺少证书清单")
+		return errors.New("missing certificate list")
 	}
 
 	var updates []release
-	var links []fileLink
+	var deployments []deploymentFile
 	seen := make(map[string]bool)
 	for _, c := range list.Certificates {
 		canonical, err := protocol.NormalizeDomain(c.Domain)
 		if err != nil || canonical != c.Domain || c.ID < 1 || !isDigest(c.Version) || seen[c.Domain] {
-			return errors.New("证书清单包含无效的域名或版本")
+			return errors.New("certificate list contains an invalid domain or version")
 		}
 		seen[c.Domain] = true
 		domainDir := filepath.Join(cfg.OutputDir, c.Domain)
 		current, err := os.Readlink(filepath.Join(domainDir, "current"))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("读取 %s 当前版本失败: %w", c.Domain, err)
+			return fmt.Errorf("failed to read the current certificate version for %s: %w", c.Domain, err)
 		}
-		newLinks, err := deploymentLinks(cfg.Deployments[c.Domain], domainDir)
+		r := release{domainDir, current}
+		if current != c.Version {
+			var bundle protocol.Bundle
+			if err := a.get(ctx, fmt.Sprintf("/api/v1/certificates/%d/bundle", c.ID), &bundle); err != nil {
+				return fmt.Errorf("%s: %w", c.Domain, err)
+			}
+			// The server may publish a new version between the list and this GET.
+			if bundle.ID != c.ID || bundle.Domain != c.Domain || !isDigest(bundle.Version) {
+				return fmt.Errorf("certificate bundle identity mismatch for %s", c.Domain)
+			}
+			if err := protocol.ValidateBundle(bundle, time.Now()); err != nil {
+				return fmt.Errorf("certificate bundle validation failed for %s: %w", c.Domain, err)
+			}
+			if err := stage(domainDir, bundle); err != nil {
+				return fmt.Errorf("failed to write the new certificate version for %s: %w", c.Domain, err)
+			}
+			r.version = bundle.Version
+			updates = append(updates, r)
+		}
+		files, err := r.deploymentUpdates(cfg.Deployments[c.Domain])
 		if err != nil {
-			return err
+			return fmt.Errorf("failed to check certificate deployment files for %s: %w", c.Domain, err)
 		}
-		links = append(links, newLinks...)
-		if current == c.Version {
-			continue
-		}
-		var bundle protocol.Bundle
-		if err := a.get(ctx, fmt.Sprintf("/api/v1/certificates/%d/bundle", c.ID), &bundle); err != nil {
-			return fmt.Errorf("%s: %w", c.Domain, err)
-		}
-		// The server may publish a new version between the list and this GET.
-		if bundle.ID != c.ID || bundle.Domain != c.Domain || !isDigest(bundle.Version) {
-			return fmt.Errorf("%s 的证书包标识不匹配", c.Domain)
-		}
-		if err := protocol.ValidateBundle(bundle, time.Now()); err != nil {
-			return fmt.Errorf("%s 的证书包校验失败: %w", c.Domain, err)
-		}
-		if err := stage(domainDir, bundle); err != nil {
-			return fmt.Errorf("%s 写入新版本失败: %w", c.Domain, err)
-		}
-		updates = append(updates, release{domainDir, bundle.Version})
+		deployments = append(deployments, files...)
 	}
 
-	// Record reload intent before any link is switched. A process restart or
+	// Record reload intent before publishing changes. A process restart or
 	// unsuccessful command will retry the reload after the next complete sync.
 	marker := filepath.Join(cfg.OutputDir, ".reload-pending")
 	command := cfg.hook()
-	if len(command) > 0 && (len(updates) > 0 || len(links) > 0) {
+	if len(command) > 0 && (len(updates) > 0 || len(deployments) > 0) {
 		if err := os.WriteFile(marker, []byte("pending\n"), 0600); err != nil {
 			return err
 		}
@@ -201,9 +202,9 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 			return err
 		}
 	}
-	for _, link := range links {
-		if err := link.install(); err != nil {
-			return fmt.Errorf("部署证书到 %s 失败: %w", link.path, err)
+	for _, file := range deployments {
+		if err := file.install(); err != nil {
+			return fmt.Errorf("failed to deploy certificate to %s: %w", file.path, err)
 		}
 	}
 	if len(command) == 0 {
@@ -231,7 +232,7 @@ func syncCertificates(ctx context.Context, cfg config, a api) error {
 		if cmdCtx.Err() != nil {
 			err = cmdCtx.Err()
 		}
-		return fmt.Errorf("重载失败，下次同步将重试: %w", err)
+		return fmt.Errorf("post-sync command failed and will be retried on the next sync: %w", err)
 	}
 	if err := os.Remove(marker); err != nil {
 		return err

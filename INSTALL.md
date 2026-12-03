@@ -113,9 +113,9 @@ apk add --no-cache curl ca-certificates
   certpost_url='https://certs.example.com'
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  status=$(curl -q -fsS --connect-timeout 15 --max-time 60 \
+  http_status=$(curl -q -fsS --connect-timeout 15 --max-time 60 \
     -w '%{http_code}' -o "$installer" "$certpost_url/downloads/install.sh")
-  [ "$status" = 200 ] && [ -s "$installer" ] || exit 1
+  [ "$http_status" = 200 ] && [ -s "$installer" ] || exit 1
   sh "$installer" "$certpost_url"
 )
 ```
@@ -186,7 +186,7 @@ post_sync: |
   nginx -t && nginx -s reload
 ```
 
-同步前创建自定义路径的父目录，例如 `sudo install -d -m 0750 /etc/nginx/tls/example.com`。客户端会将指定路径替换为指向 `current/` 对应文件的符号链接，文件权限为 `0600`，消费者需要有权访问源目录和文件。Nginx 的 `ssl_certificate` 与 `ssl_certificate_key` 应引用所选路径。首次配置 Nginx 可先省略 `post_sync`，同步证书后再配置并加载 Nginx。
+同步前创建自定义路径的父目录，例如 `sudo install -d -m 0750 /etc/nginx/tls/example.com`。客户端在指定路径写入权限为 `0600` 的普通 PEM 文件，续期时原地更新客户端创建的文件。容器可以单独绑定挂载这些文件。升级后首次同步会将旧符号链接替换为普通文件。如果已有容器绑定挂载了旧链接，请在同步完成后重新创建容器以挂载新文件。Nginx 的 `ssl_certificate` 与 `ssl_certificate_key` 应引用所选路径。首次配置 Nginx 可先省略 `post_sync`，同步证书后再配置并加载 Nginx。
 
 如果使用 systemd，先运行 `sudo systemctl edit cert-client.service`，按实际路径添加写权限，再启动定时器。以下目录应预先创建。`output_dir` 使用默认值时已具备写权限。
 
@@ -198,7 +198,7 @@ ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
 
 第二行路径用于 Nginx 配置检查，请根据实际日志、缓存和 PID 文件位置调整。
 
-客户端先下载并校验同批次证书，再切换各域名的 `current` 并更新部署链接。证书版本或部署链接有更新时，`post_sync` 由本机的 `/bin/sh -ec` 执行一次，超时为两分钟。脚本失败会在下一次成功同步时重试，即使证书版本相同。未获授权或尚未签发的域名不会写入部署路径。客户端会保留本机已有的版本文件和部署链接，均可由部署方按需清理。
+客户端先下载并校验同批次证书，再切换各域名的 `current` 并更新部署文件。证书版本或部署文件有更新时，`post_sync` 由本机的 `/bin/sh -ec` 执行一次，超时为两分钟。脚本失败会在下一次成功同步时重试，即使证书版本相同。未获授权或尚未签发的域名不会写入部署路径。客户端会保留本机已有的版本文件和部署文件，均可由部署方按需清理。
 
 直接运行服务端二进制时，先用 `make clients` 构建 Linux 客户端。服务端默认从工作目录的 `build/` 提供客户端二进制，也可通过 `CLIENT_DOWNLOAD_DIR` 指定目录。
 
@@ -351,9 +351,9 @@ Replace the example URL with your CertPost HTTPS origin.
   certpost_url='https://certs.example.com'
   installer=$(mktemp)
   trap 'rm -f "$installer"' EXIT
-  status=$(curl -q -fsS --connect-timeout 15 --max-time 60 \
+  http_status=$(curl -q -fsS --connect-timeout 15 --max-time 60 \
     -w '%{http_code}' -o "$installer" "$certpost_url/downloads/install.sh")
-  [ "$status" = 200 ] && [ -s "$installer" ] || exit 1
+  [ "$http_status" = 200 ] && [ -s "$installer" ] || exit 1
   sh "$installer" "$certpost_url"
 )
 ```
@@ -424,7 +424,7 @@ post_sync: |
   nginx -t && nginx -s reload
 ```
 
-Create the parent directories of custom paths before syncing, for example with `sudo install -d -m 0750 /etc/nginx/tls/example.com`. The client replaces configured paths with symlinks to files in `current/`. Files are mode 0600, so the consuming service needs access to the source directory and files. Point Nginx’s `ssl_certificate` and `ssl_certificate_key` to the selected paths. On first installation you can omit `post_sync`, sync the files, then configure and reload Nginx.
+Create the parent directories of custom paths before syncing, for example with `sudo install -d -m 0750 /etc/nginx/tls/example.com`. The client writes regular PEM files with mode `0600` at those paths and updates the files it creates in place on renewal. Containers can bind-mount those files individually. The first sync after upgrading replaces old symlinks with regular files. After that sync, recreate any container that bind-mounted an old symlink so it mounts the new file. Point Nginx’s `ssl_certificate` and `ssl_certificate_key` to the selected paths. On first installation you can omit `post_sync`, sync the files, then configure and reload Nginx.
 
 If you use systemd, create the directories and run `sudo systemctl edit cert-client.service` to allow writes to the actual paths before starting the timer. The default `output_dir` is already writable.
 
@@ -436,7 +436,7 @@ ReadWritePaths=-/var/log/nginx -/var/cache/nginx -/var/lib/nginx -/run/nginx.pid
 
 Adjust the second line for the log, cache and PID paths used by your Nginx configuration check.
 
-The client downloads and validates the batch, switches each domain’s `current` link and updates deployment links. A change to a certificate version or deployment link runs `post_sync` once via `/bin/sh -ec` with a two-minute timeout. A failed hook is retried on the next successful sync even with the same certificate version. Only issued, authorized certificates are deployed. Previously installed files and links can be removed locally when no longer needed.
+The client downloads and validates the batch, switches each domain’s `current` link and updates deployment files. A change to a certificate version or deployment file runs `post_sync` once via `/bin/sh -ec` with a two-minute timeout. A failed hook is retried on the next successful sync even with the same certificate version. Only issued, authorized certificates are deployed. Previously installed files can be removed locally when no longer needed.
 
 When running the server binary directly, run `make clients` first. The server serves client binaries from `build/` under its working directory by default. Set `CLIENT_DOWNLOAD_DIR` to change this path.
 

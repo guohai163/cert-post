@@ -263,6 +263,7 @@ post_sync: |
 		t.Fatal("an expired heartbeat was not highlighted")
 	}
 	var published store.Bundle
+	var mountedCert *os.File
 	for version := 1; version <= 2; version++ {
 		bundle := testcerts.Bundle(t, domainID, "example.test", int64(version))
 		published = bundle
@@ -275,10 +276,24 @@ post_sync: |
 			t.Fatal("client key does not match published version")
 		}
 		for path, expected := range map[string]string{certPath: bundle.Fullchain, keyPath: bundle.Privkey} {
+			info, err := os.Lstat(path)
+			if err != nil || info.Mode() != 0600 {
+				t.Fatalf("expected a regular deployment file with mode 0600 at %s: %v", path, err)
+			}
 			got, err := os.ReadFile(path)
 			if err != nil || string(got) != expected {
 				t.Fatalf("incorrect certificate deployment %s: %v", path, err)
 			}
+		}
+		if mountedCert == nil {
+			// Like a single-file bind mount, this handle stays on the original inode.
+			mountedCert, err = os.Open(certPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer mountedCert.Close()
+		} else if got, err := io.ReadAll(mountedCert); err != nil || string(got) != bundle.Fullchain {
+			t.Fatalf("the original deployment inode did not receive the renewed certificate: %v", err)
 		}
 		count, err := os.ReadFile(reloads)
 		if err != nil || strings.Count(string(count), "reload\n") != version {
@@ -325,7 +340,25 @@ post_sync: |
 		t.Fatal(err)
 	}
 	if count, err := os.ReadFile(reloads); err != nil || string(count) != "reload\nreload\nreload\n" {
-		t.Fatal("repairing a deployment link did not run the hook")
+		t.Fatal("repairing a missing deployment file did not run the hook")
+	}
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(out, "example.test", "current", "privkey.pem"), keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Sync(context.Background(), configPath); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(keyPath); err != nil || info.Mode() != 0600 {
+		t.Fatalf("the legacy deployment link was not replaced with a private regular file: %v", err)
+	}
+	if got, err := os.ReadFile(keyPath); err != nil || string(got) != published.Privkey {
+		t.Fatalf("the migrated deployment has an incorrect private key: %v", err)
+	}
+	if count, err := os.ReadFile(reloads); err != nil || string(count) != "reload\nreload\nreload\nreload\n" {
+		t.Fatal("migrating a legacy deployment link did not run the hook")
 	}
 	assertHTTP(other, path, 404)
 	clientIDString := strconv.FormatInt(clientID, 10)

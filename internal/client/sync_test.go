@@ -29,6 +29,8 @@ func TestSyncPublishesCompleteBatchAndRetriesReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := config{ServerURL: "https://example.test", OutputDir: filepath.Join(tmp, "certs"), TokenFile: tokenPath, ReloadCommand: []string{"/bin/sh", "-c", `echo reload >> "$1"; test ! -e "$2"`, "reload", reloads, block}}
+	deployedFirst := filepath.Join(tmp, "one-fullchain.pem")
+	cfg.Deployments = map[string]deployment{"one.example": {Fullchain: deployedFirst}}
 	raw, _ := json.Marshal(cfg)
 	configPath := filepath.Join(tmp, "config.json")
 	if err := os.WriteFile(configPath, raw, 0600); err != nil {
@@ -91,6 +93,12 @@ func TestSyncPublishesCompleteBatchAndRetriesReload(t *testing.T) {
 			mode, err := os.Stat(path)
 			if err != nil || mode.Mode().Perm() != 0600 {
 				t.Fatalf("unexpected file mode on %s", name)
+			}
+		}
+		if b.Domain == first.Domain {
+			data, err := os.ReadFile(deployedFirst)
+			if err != nil || string(data) != b.Fullchain {
+				t.Fatalf("deployed fullchain does not match the active version: %v", err)
 			}
 		}
 	}

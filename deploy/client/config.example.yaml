@@ -6,14 +6,15 @@ token_file: /etc/cert-client/token
 output_dir: /var/lib/cert-client
 
 # 可选。按证书根域名指定部署文件的绝对路径。
-# 每项是指向 current 中对应文件的符号链接，目标路径的父目录需预先创建。
+# 每项写入一个普通 PEM 文件，目标路径的父目录需预先创建。
+# 续期时原地更新部署文件，支持容器绑定挂载单个文件。
 # 可用字段为 cert、chain、fullchain、privkey。省略某项就使用默认路径。
 # deployments:
 #   example.com:
 #     fullchain: /etc/nginx/tls/example.com/fullchain.pem
 #     privkey: /etc/nginx/tls/example.com/privkey.pem
 
-# 可选。新版本或部署链接就绪后运行一次。命令失败时下次同步会重试。
+# 可选。新版本或部署文件就绪后运行一次。命令失败时下次同步会重试。
 # Nginx 示例
 # post_sync: |
 #   nginx -t && nginx -s reload

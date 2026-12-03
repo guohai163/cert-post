@@ -55,11 +55,11 @@ func certificates(value string) ([]*x509.Certificate, error) {
 	rest := bytes.TrimSpace([]byte(value))
 	for len(rest) > 0 {
 		if !bytes.HasPrefix(rest, []byte("-----BEGIN CERTIFICATE-----")) {
-			return nil, errors.New("无效的证书 PEM")
+			return nil, errors.New("invalid certificate PEM")
 		}
 		block, tail := pem.Decode(rest)
 		if block == nil || block.Type != "CERTIFICATE" {
-			return nil, errors.New("无效的证书 PEM")
+			return nil, errors.New("invalid certificate PEM")
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
@@ -69,7 +69,7 @@ func certificates(value string) ([]*x509.Certificate, error) {
 		rest = bytes.TrimSpace(tail)
 	}
 	if len(result) == 0 {
-		return nil, errors.New("缺少证书")
+		return nil, errors.New("missing certificate")
 	}
 	return result, nil
 }
@@ -79,25 +79,25 @@ func certificates(value string) ([]*x509.Certificate, error) {
 func ValidateBundle(b Bundle, now time.Time) error {
 	name, err := NormalizeDomain(b.Domain)
 	if err != nil || name != b.Domain || b.ID <= 0 {
-		return errors.New("无效的证书标识")
+		return errors.New("invalid certificate identity")
 	}
 	leaves, err := certificates(b.Cert)
 	if err != nil || len(leaves) != 1 {
-		return errors.New("无效的站点证书")
+		return errors.New("invalid leaf certificate")
 	}
 	leaf := leaves[0]
 	sum := sha256.Sum256(leaf.Raw)
 	if b.Version != hex.EncodeToString(sum[:]) || !b.ExpiresAt.Equal(leaf.NotAfter) {
-		return errors.New("证书版本或到期时间不一致")
+		return errors.New("certificate version or expiration time does not match")
 	}
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return errors.New("证书不在有效期内")
+		return errors.New("certificate is outside its validity period")
 	}
 	if len(leaf.DNSNames) != 2 || !((leaf.DNSNames[0] == name && leaf.DNSNames[1] == "*."+name) || (leaf.DNSNames[1] == name && leaf.DNSNames[0] == "*."+name)) {
-		return errors.New("证书未覆盖指定根域名和泛域名")
+		return errors.New("certificate must cover the base domain and its wildcard")
 	}
 	if _, err = tls.X509KeyPair([]byte(b.Cert), []byte(b.Privkey)); err != nil {
-		return errors.New("证书与私钥不匹配")
+		return errors.New("certificate and private key do not match")
 	}
 	chain, err := certificates(b.Chain)
 	if err != nil {
@@ -105,12 +105,12 @@ func ValidateBundle(b Bundle, now time.Time) error {
 	}
 	all, err := certificates(b.Fullchain)
 	if err != nil || len(all) != 1+len(chain) || !leaf.Equal(all[0]) {
-		return errors.New("完整证书链不匹配")
+		return errors.New("full certificate chain does not match")
 	}
 	prev := leaf
 	for i, parent := range chain {
 		if !parent.Equal(all[i+1]) || prev.CheckSignatureFrom(parent) != nil {
-			return errors.New("签发链校验失败")
+			return errors.New("certificate chain signature verification failed")
 		}
 		prev = parent
 	}

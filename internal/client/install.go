@@ -1,10 +1,13 @@
 package client
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"certpanel/internal/protocol"
 )
@@ -40,7 +43,7 @@ func stage(domainDir string, b protocol.Bundle) error {
 		for name, expected := range files {
 			data, err := os.ReadFile(filepath.Join(dest, name))
 			if err != nil || string(data) != expected {
-				return fmt.Errorf("本机已暂存的版本文件不一致: %s", name)
+				return fmt.Errorf("staged certificate file does not match the downloaded version: %s", name)
 			}
 		}
 		return nil
@@ -81,41 +84,126 @@ func (r release) activate() error {
 	return replaceLink(filepath.Join(r.dir, "current"), r.version)
 }
 
-type fileLink struct {
-	path, target string
+type deploymentFile struct {
+	path     string
+	data     []byte
+	existing os.FileInfo
 }
 
-func deploymentLinks(deploy deployment, domainDir string) ([]fileLink, error) {
-	var links []fileLink
+func (r release) deploymentUpdates(deploy deployment) ([]deploymentFile, error) {
+	var updates []deploymentFile
 	for _, file := range deploy.files() {
 		if file.path == "" {
 			continue
 		}
 		path := filepath.Clean(file.path)
-		target := filepath.Join(domainDir, "current", file.name)
+		data, err := os.ReadFile(filepath.Join(r.dir, r.version, file.name))
+		if err != nil {
+			return nil, err
+		}
+		update := deploymentFile{path: path, data: data}
 		info, err := os.Lstat(path)
 		switch {
 		case errors.Is(err, os.ErrNotExist):
+			if _, err := os.Stat(filepath.Dir(path)); err != nil {
+				return nil, err
+			}
 		case err != nil:
 			return nil, err
 		case info.Mode()&os.ModeSymlink != 0:
-			current, err := os.Readlink(path)
+		case !info.Mode().IsRegular():
+			return nil, fmt.Errorf("expected a regular file at the certificate deployment path: %s", path)
+		case isPrivateDeploymentFile(info):
+			update.existing = info
+			matches, err := update.matches()
 			if err != nil {
 				return nil, err
 			}
-			if current == target {
+			if matches {
 				continue
 			}
-		case !info.Mode().IsRegular():
-			return nil, fmt.Errorf("证书部署路径不是文件: %s", path)
 		}
-		links = append(links, fileLink{path, target})
+		updates = append(updates, update)
 	}
-	return links, nil
+	return updates, nil
 }
 
-func (l fileLink) install() error {
-	return replaceLink(l.path, l.target)
+func isPrivateDeploymentFile(info os.FileInfo) bool {
+	stat := info.Sys().(*syscall.Stat_t)
+	return info.Mode() == 0600 && stat.Nlink == 1 && int(stat.Uid) == os.Geteuid()
+}
+
+func (d deploymentFile) openExisting(flags int) (*os.File, error) {
+	file, err := os.OpenFile(d.path, flags|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && (!os.SameFile(info, d.existing) || !isPrivateDeploymentFile(info)) {
+		err = fmt.Errorf("certificate deployment file was replaced or its attributes changed: %s", d.path)
+	}
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
+func (d deploymentFile) matches() (bool, error) {
+	if d.existing.Size() != int64(len(d.data)) {
+		return false, nil
+	}
+	file, err := d.openExisting(os.O_RDONLY)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(d.data))+1))
+	return bytes.Equal(data, d.data), err
+}
+
+func (d deploymentFile) install() error {
+	if d.existing != nil {
+		// A single-file bind mount keeps the inode open across renewals.
+		file, err := d.openExisting(os.O_WRONLY)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		// Write before truncating so the mounted file is never emptied on renewal.
+		if _, err := file.Write(d.data); err != nil {
+			return err
+		}
+		if err := file.Truncate(int64(len(d.data))); err != nil {
+			return err
+		}
+		return file.Sync()
+	}
+
+	// Publish a private copy for new paths and files we cannot safely update in place.
+	dir := filepath.Dir(d.path)
+	file, err := os.CreateTemp(dir, ".deploy-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	err = file.Chmod(0600)
+	if err == nil {
+		_, err = file.Write(d.data)
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(file.Name(), d.path); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func replaceLink(path, target string) error {
