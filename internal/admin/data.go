@@ -24,6 +24,7 @@ func (e formError) Error() string { return string(e) }
 type view struct {
 	CSRF, Title, Section, Error, Token, TokenOwner, Notice string
 	Lang, ChineseURL, EnglishURL, InstallOrigin            string
+	ProgramVersion                                         string
 	Editing, Creating, Setup                               bool
 	InstallGuide                                           installGuide
 	InstallTabs                                            []installGuide

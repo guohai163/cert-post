@@ -12,7 +12,10 @@
 {{define "brand"}}
 <div class="brand">
   <img class="brand-mark" src="/certpost-icon.svg" width="38" height="38" alt="">
-  <strong>证驿 <span lang="en">CertPost</span></strong>
+  <div>
+    <strong>证驿 <span lang="en">CertPost</span></strong>
+    <small class="brand-version">{{tr $.Lang "版本 %s" .ProgramVersion}}</small>
+  </div>
 </div>{{end}}
 {{define "csrf"}}
 <input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
@@ -20,7 +23,7 @@
 <body class="auth">
   <div class="auth-preferences">{{template "preferences" .}}</div>
   <main class="login-card">
-    {{template "brand"}}
+    {{template "brand" .}}
     <div class="login-intro">
       <h1>{{tr $.Lang "管理员登录"}}</h1>
       <p>{{tr $.Lang "使用部署时配置的管理密钥进入控制台。"}}</p>
@@ -39,7 +42,7 @@
 <body class="auth">
   <div class="auth-preferences">{{template "preferences" .}}</div>
   <main class="login-card">
-    {{template "brand"}}
+    {{template "brand" .}}
     <h1>{{tr $.Lang "操作未完成"}}</h1>
     <p class="alert" role="alert">{{tr $.Lang .Error}}</p><a class="button" href="/{{.Section}}">{{tr $.Lang "返回列表"}}</a>
   </main>
@@ -48,7 +51,7 @@
 {{define "panel"}}{{template "head" .}}
 <body class="dashboard"><a class="skip" href="#main">{{tr $.Lang "跳转到内容"}}</a>
   <aside>
-    {{template "brand"}}
+    {{template "brand" .}}
     <nav aria-label='{{tr $.Lang "管理导航"}}' >
       <a href="/domains" {{if eq .Section "domains"}}aria-current="page"{{end}}><span class="icon domain-icon" aria-hidden="true"></span>{{tr $.Lang "域名与证书"}}</a>
       <a href="/credentials" {{if eq .Section "credentials"}}aria-current="page"{{end}}><span class="icon key-icon" aria-hidden="true"></span>{{tr $.Lang "DNS 凭据"}}</a>

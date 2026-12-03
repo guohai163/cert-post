@@ -72,6 +72,7 @@ var englishText = map[string]string{
 	"管理员":          "Administrator",
 	"退出":           "Sign out",
 	"控制台":          "Workspace",
+	"版本 %s":        "Version %s",
 	"添加域名":         "Add domain",
 	"添加凭据":         "Add credential",
 	"创建客户机":        "Create client",

@@ -208,8 +208,9 @@ func TestProxySourceIP(t *testing.T) {
 
 func TestClientSetupAndLanguagePreference(t *testing.T) {
 	_, b := setup(t)
+	version := strings.TrimSpace(versionFile)
 	if page := b.request("GET", "/login?lang=en", nil, 200); !strings.Contains(page, `<html lang="en">`) ||
-		!strings.Contains(page, "Administrator sign-in") {
+		!strings.Contains(page, "Administrator sign-in") || !strings.Contains(page, `<small class="brand-version">Version `+version+`</small>`) {
 		t.Fatal("English sign-in page is missing")
 	}
 	b.authenticate()
@@ -242,7 +243,7 @@ func TestClientSetupAndLanguagePreference(t *testing.T) {
 		t.Fatal("language switch did not preserve the selected installation instructions")
 	}
 	if page := b.request("GET", "/clients", nil, 200); !strings.Contains(page, `<html lang="zh-CN">`) ||
-		!strings.Contains(page, "安装客户端") {
+		!strings.Contains(page, "安装客户端") || !strings.Contains(page, `<small class="brand-version">版本 `+version+`</small>`) {
 		t.Fatal("language preference was not saved")
 	}
 }

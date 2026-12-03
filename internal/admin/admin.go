@@ -21,6 +21,9 @@ import (
 //go:embed templates.html panel.css panel.js theme-init.js certpost-icon.png certpost-icon.svg
 var assets embed.FS
 
+//go:embed VERSION
+var versionFile string
+
 var publicAssetTypes = map[string]string{
 	"/panel.css":         "text/css; charset=utf-8",
 	"/theme-init.js":     "text/javascript; charset=utf-8",
@@ -296,6 +299,7 @@ func (s *server) login(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) render(w http.ResponseWriter, r *http.Request, status int, name string, v view) {
 	v.Lang = requestLang(r)
+	v.ProgramVersion = strings.TrimSpace(versionFile)
 	path := r.URL.Path
 	query := r.URL.Query()
 	if name == "error" {

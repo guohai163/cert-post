@@ -103,6 +103,7 @@ button:hover, .button:hover { background: var(--hover); }
 aside .brand { padding: 0 8px; }
 .brand-mark { display: block; width: 30px; height: 30px; flex: none; }
 .brand strong { font-weight: 650; }
+.brand-version { margin-top: 5px; font-size: 11px; }
 aside nav { display: grid; gap: 3px; margin-top: 27px; }
 aside nav a {
   display: flex;
