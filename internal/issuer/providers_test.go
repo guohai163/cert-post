@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -68,6 +69,8 @@ func (f *dnsFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 			f.t.Fatalf("unexpected CF operation %s %s", req.Method, req.URL.Path)
 		}
 		payload = map[string]any{"success": true, "result": result}
+	} else if f.provider == "dnspod" {
+		payload = map[string]any{"Response": f.dnsPodResponse(req)}
 	} else {
 		if req.URL.Host != "alidns.aliyuncs.com" || req.Header.Get("Authorization") == "" {
 			f.t.Fatal("AliDNS endpoint or signature missing")
@@ -109,8 +112,61 @@ func (f *dnsFixture) RoundTrip(req *http.Request) (*http.Response, error) {
 	return response.Result(), nil
 }
 
+func (f *dnsFixture) dnsPodResponse(req *http.Request) any {
+	f.t.Helper()
+	if req.URL.Host != "dnspod.tencentcloudapi.com" || req.Method != http.MethodPost ||
+		!strings.HasPrefix(req.Header.Get("Authorization"), "TC3-HMAC-SHA256 Credential=test-secret-id/") {
+		f.t.Fatal("expected a signed DNSPod request")
+	}
+	var body struct {
+		Domain, SubDomain, RecordType, RecordLine, Value string
+		RecordID, Offset                                 int
+	}
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		f.t.Fatal(err)
+	}
+	if body.Domain != "example.org" {
+		f.t.Fatal("unexpected DNSPod zone")
+	}
+	switch req.Header.Get("X-TC-Action") {
+	case "CreateRecord":
+		if body.SubDomain != "_acme-challenge" || body.RecordType != "TXT" || body.RecordLine != "默认" {
+			f.t.Fatal("unexpected DNSPod create parameters")
+		}
+		f.lastID++
+		f.records[strconv.Itoa(f.lastID)] = body.Value
+		return map[string]int{"RecordId": f.lastID}
+	case "DescribeRecordList":
+		if body.SubDomain != "_acme-challenge" || body.RecordType != "TXT" {
+			f.t.Fatal("unscoped DNSPod search")
+		}
+		var ids []string
+		for id := range f.records {
+			ids = append(ids, id)
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(ids)))
+		id := ids[body.Offset]
+		number := 99
+		if id != "outside" {
+			number, _ = strconv.Atoi(id)
+		}
+		return map[string]any{"RecordCountInfo": map[string]int{"TotalCount": len(ids)}, "RecordList": []any{
+			map[string]any{"RecordId": number, "Name": "_acme-challenge", "Type": "TXT", "Value": f.records[id]},
+		}}
+	case "DeleteRecord":
+		if body.RecordID == 99 {
+			f.t.Fatal("attempted to delete an unrelated TXT record")
+		}
+		delete(f.records, strconv.Itoa(body.RecordID))
+		return map[string]string{"RequestId": "test"}
+	default:
+		f.t.Fatalf("unexpected DNSPod action %s", req.Header.Get("X-TC-Action"))
+		return nil
+	}
+}
+
 func TestDNSAdaptersRecoverInterruptedChallenges(t *testing.T) {
-	for _, kind := range []string{"cloudflare", "alidns"} {
+	for _, kind := range []string{"cloudflare", "alidns", "dnspod"} {
 		t.Run(kind, func(t *testing.T) {
 			db := filepath.Join(t.TempDir(), "db")
 			key := bytes.Repeat([]byte{2}, 32)
@@ -135,13 +191,15 @@ func TestDNSAdaptersRecoverInterruptedChallenges(t *testing.T) {
 						a.client.Transport = fixture
 					case *alicloudAPI:
 						a.client.HttpClient = fixture
+					case *dnsPodAPI:
+						return newDNSPodAPI(secret, fixture), nil
 					}
 					return api, nil
 				}
 				return w
 			}
 			w := newWorker()
-			cred := store.DNSSecret{Token: "test-credential", AccessKeyID: "test-key-id", AccessKeySecret: "test-secret"}
+			cred := store.DNSSecret{Token: "test-credential", AccessKeyID: "test-key-id", AccessKeySecret: "test-secret", SecretID: "test-secret-id", SecretKey: "test-secret-key"}
 			encrypted, err := w.encode(cred)
 			if err != nil {
 				t.Fatal(err)

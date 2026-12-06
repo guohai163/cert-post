@@ -45,7 +45,10 @@ Cloudflare 代理的站点需要让 Nginx 先还原访客地址。在 Nginx 的 
 
 ## 从域名到第一份证书
 
-1. 在 **DNS 凭据** 中新增一份凭据。Cloudflare 使用 API Token，授权目标 Zone 的 Zone Read 与 DNS Edit。阿里云填写 RAM 用户的 AccessKey ID 和 Secret，授予目标域名的 `alidns:DescribeDomainRecords`、`alidns:AddDomainRecord` 和 `alidns:DeleteDomainRecord` 权限。凭据可以关联多个域名。
+1. 在 **DNS 凭据** 中新增一份凭据。凭据可以关联多个域名。
+   - **Cloudflare** 使用 API Token，授权目标 Zone 的 Zone Read 与 DNS Edit。
+   - **阿里云 DNS** 使用 RAM 用户的 AccessKey ID 和 Secret，授予目标域名的 `alidns:DescribeDomainRecords`、`alidns:AddDomainRecord` 和 `alidns:DeleteDomainRecord` 权限。
+   - **腾讯云 DNSPod** 使用腾讯云 CAM API 密钥 `SecretId` 和 `SecretKey`，授予目标域名的 `dnspod:DescribeRecordList`、`dnspod:CreateRecord` 和 `dnspod:DeleteRecord` 权限。查看凭据的域名列表需要 `dnspod:DescribeDomainList`。读取腾讯云注册域名的到期时间需要 `domain:DescribeDomainNameList`。[DNSPod CAM 权限](https://cloud.tencent.com/document/product/598/99243) · [域名注册 CAM 权限](https://cloud.tencent.com/document/product/598/86259)
 2. 在 **域名与证书** 中添加 `example.com` 或 `*.example.com`，填写该域名的 **ACME 联系邮箱**，并选择 DNS 凭据。使用不同邮箱的域名分别使用各自的 ACME 账户。两种域名输入都签发 `example.com` 和 `*.example.com`。带星号的名称覆盖一级子域，像 `a.b.example.com` 这样的主机可以另加 `b.example.com`。
 3. 自动签发默认开启，保存后即可查看任务状态。也可关闭自动签发，再点击手动签发。签发期间需要对外访问 ACME、DNS 服务商 API 及权威 DNS。成功后页面显示证书到期和预计续签时间。失败原因和下次重试时间可在同一页查看。
 4. 在 **客户机** 中建立一台客户机，勾选需要交付的证书，选择 3、6、9 或 12 个月的密钥期限。把一次性展示的密钥保存到客户机。更改授权后立即影响后续拉取。重发密钥后请同步更新该机器上的 token 文件。
@@ -283,7 +286,10 @@ For sites proxied by Cloudflare, have Nginx restore the visitor address first. A
 
 ## Issue your first certificate
 
-1. In **DNS credentials**, add a Cloudflare API token with Zone Read and DNS Edit for the target zone, or an Alibaba Cloud RAM AccessKey ID and Secret with `alidns:DescribeDomainRecords`, `alidns:AddDomainRecord` and `alidns:DeleteDomainRecord` for the target domain. A credential can serve multiple domains.
+1. Add a credential in **DNS credentials**. A credential can serve multiple domains.
+   - **Cloudflare** uses an API token with Zone Read and DNS Edit for the target zone.
+   - **Alibaba Cloud DNS** uses a RAM AccessKey ID and Secret with `alidns:DescribeDomainRecords`, `alidns:AddDomainRecord` and `alidns:DeleteDomainRecord` for the target domain.
+   - **Tencent Cloud DNSPod** uses a Tencent Cloud CAM API `SecretId` and `SecretKey` with `dnspod:DescribeRecordList`, `dnspod:CreateRecord` and `dnspod:DeleteRecord` for the target domain. Listing the credential's DNS zones requires `dnspod:DescribeDomainList`. Reading the expiry dates of domains registered with Tencent Cloud requires `domain:DescribeDomainNameList`. [DNSPod CAM permissions](https://cloud.tencent.com/document/product/598/99243) · [Registrar CAM permissions](https://cloud.tencent.com/document/product/598/86259)
 2. In **Domains & certificates**, add `example.com` or `*.example.com`, enter the ACME contact email and select the credential. Both inputs produce a certificate for `example.com` and `*.example.com`. Add `b.example.com` separately to cover `a.b.example.com`. Domains with different contact emails use separate ACME accounts.
 3. Automatic issuance is enabled by default. Save and watch the issuance status, or disable automatic issuance and select **Issue** manually. The server needs outbound access to the CA, DNS provider API and authoritative DNS servers. After issuance, check the expiry and renewal times. After a failure, the page shows the reason and next retry.
 4. In **Clients**, register a device, select its certificates and choose a key lifetime of 3, 6, 9 or 12 months. Save the key when it is displayed. Changes to grants apply to subsequent requests. If you reissue the key, update the device’s token file.

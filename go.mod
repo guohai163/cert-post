@@ -8,6 +8,9 @@ require (
 	github.com/go-acme/alidns-20150109/v4 v4.6.1
 	github.com/go-acme/lego/v4 v4.28.1
 	github.com/mattn/go-sqlite3 v1.14.32
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.225
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/dnspod v1.3.225
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/domain v1.3.66
 	golang.org/x/net v0.46.0
 	golang.org/x/text v0.30.0
 	gopkg.in/yaml.v3 v3.0.1

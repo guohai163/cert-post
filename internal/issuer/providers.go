@@ -42,6 +42,11 @@ func newDNSAPI(provider string, secret store.DNSSecret) (recordAPI, error) {
 			return nil, err
 		}
 		return &alicloudAPI{api}, nil
+	case "dnspod":
+		if secret.SecretID == "" || secret.SecretKey == "" {
+			return nil, errors.New("缺少腾讯云 SecretId 或 SecretKey")
+		}
+		return newDNSPodAPI(secret, nil), nil
 	default:
 		return nil, errors.New("未知 DNS 服务商")
 	}

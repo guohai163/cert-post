@@ -1,7 +1,7 @@
 CREATE TABLE IF NOT EXISTS metadata (name TEXT PRIMARY KEY,value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS credentials (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
- provider TEXT NOT NULL CHECK(provider IN ('cloudflare','alidns')), secret BLOB NOT NULL
+ provider TEXT NOT NULL CHECK(provider IN ('cloudflare','alidns','dnspod')), secret BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS domains (
  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,

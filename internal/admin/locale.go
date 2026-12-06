@@ -45,6 +45,19 @@ func translate(lang, text string, args ...any) string {
 	return text
 }
 
+func dnsProviderName(lang, provider string) string {
+	switch provider {
+	case "cloudflare":
+		return "Cloudflare"
+	case "alidns":
+		return translate(lang, "阿里云 DNS")
+	case "dnspod":
+		return translate(lang, "腾讯云 DNSPod")
+	default:
+		return provider
+	}
+}
+
 func translateResult(lang, result string) string {
 	if lang == "en" {
 		if last := strings.LastIndex(result, "，"); last >= 0 {
@@ -116,6 +129,7 @@ var englishText = map[string]string{
 	"服务商":         "Provider",
 	"绑定域名":        "Linked domains",
 	"阿里云 DNS":     "Alibaba Cloud DNS",
+	"腾讯云 DNSPod":  "Tencent Cloud DNSPod",
 	"暂无 DNS 凭据":   "No DNS credentials",
 	"添加服务商凭据，用于在域名验证期间管理 TXT 记录。": "Add a provider credential to manage TXT records for domain validation.",
 	"添加第一份凭据": "Add your first credential",
@@ -183,6 +197,10 @@ var englishText = map[string]string{
 	"凭据的服务商无法更改，请新建凭据。":                       "Create a new credential to use a different provider.",
 	"请填写 Cloudflare API Token。":               "Enter a Cloudflare API token.",
 	"请同时填写 AccessKey ID 和 AccessKey Secret。":  "Enter both the AccessKey ID and AccessKey Secret.",
+	"请同时填写腾讯云 SecretId 和 SecretKey。":          "Enter both the Tencent Cloud SecretId and SecretKey.",
+	"缺少腾讯云 SecretId 或 SecretKey":              "Tencent Cloud SecretId or SecretKey is missing",
+	"腾讯云 DNSPod 创建 TXT 记录失败，请检查域名和 CAM 权限":    "Tencent Cloud DNSPod could not create the TXT record. Check the domain and CAM permissions.",
+	"腾讯云 DNSPod 返回无效记录 ID":                    "Tencent Cloud DNSPod returned an invalid record ID",
 	"请先为该域名配置 ACME 联系邮箱。":                     "Set an ACME contact email for this domain first.",
 	"该域名正在签发，请等待任务完成后再删除。":                    "Wait for the issuance job to finish before deleting this domain.",
 	"未知域名操作。":                                 "Unknown domain action.",
@@ -315,6 +333,7 @@ var englishText = map[string]string{
 	"注册局与注册商显示的到期时间可能不同。":                              "The registry and registrar may show different expiry dates.",
 	"请检查 Token 的 Zone Read 权限和授权范围，再刷新重试。":             "Check the token's Zone Read permission and zone scope, then refresh and try again.",
 	"请检查 AccessKey 的 alidns:DescribeDomains 权限，再刷新重试。": "Check the AccessKey's alidns:DescribeDomains permission, then refresh and try again.",
+	"请检查腾讯云密钥的 dnspod:DescribeDomainList 权限，再刷新重试。":    "Check the Tencent Cloud key's dnspod:DescribeDomainList permission, then refresh and try again.",
 
 	"无法加载页面，请重试。":     "Could not load the page. Please try again.",
 	"无法确认操作结果，请查看列表。": "Could not confirm the result. Check the list.",

@@ -9,12 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"certpanel/internal/protocol"
 	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	openapiutil "github.com/alibabacloud-go/darabonba-openapi/v2/utils"
 	"github.com/alibabacloud-go/tea/dara"
 	ali "github.com/go-acme/alidns-20150109/v4/client"
-	"golang.org/x/net/idna"
 )
 
 const aliyunPageSize = 100
@@ -53,8 +51,8 @@ func ListAliyun(ctx context.Context, client *http.Client, accessKey, secret stri
 			if entry == nil {
 				continue
 			}
-			name := aliyunDomainName(dara.StringValue(entry.DomainName))
-			if punycode := aliyunDomainName(dara.StringValue(entry.PunyCode)); punycode != "" {
+			name := normalizedDomainName(dara.StringValue(entry.DomainName))
+			if punycode := normalizedDomainName(dara.StringValue(entry.PunyCode)); punycode != "" {
 				name = punycode
 			}
 			if name == "" {
@@ -101,7 +99,7 @@ func ListAliyun(ctx context.Context, client *http.Client, accessKey, secret stri
 
 // LookupAliyun reads one domain registration without requiring AliDNS access.
 func LookupAliyun(ctx context.Context, client *http.Client, accessKey, secret, name string) (Domain, error) {
-	name = aliyunDomainName(name)
+	name = normalizedDomainName(name)
 	if accessKey == "" || secret == "" || name == "" {
 		return Domain{}, errAliyunRegistrar
 	}
@@ -161,7 +159,7 @@ func aliyunRegistrations(ctx context.Context, client *http.Client, accessKey, se
 			return registrations, errAliyunRegistrar
 		}
 		for _, entry := range result.Body.Data.Domain {
-			name := aliyunDomainName(entry.DomainName)
+			name := normalizedDomainName(entry.DomainName)
 			if name == "" || (domainName != "" && name != domainName) {
 				continue
 			}
@@ -181,15 +179,6 @@ func aliyunRegistrations(ctx context.Context, client *http.Client, accessKey, se
 			return registrations, nil
 		}
 	}
-}
-
-func aliyunDomainName(value string) string {
-	ascii, err := idna.Lookup.ToASCII(strings.TrimSpace(value))
-	if err != nil {
-		return ""
-	}
-	name, _ := protocol.NormalizeDomain(ascii)
-	return name
 }
 
 func aliyunConfig(client *http.Client, accessKey, secret string) *openapi.Config {

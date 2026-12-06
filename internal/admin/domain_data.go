@@ -255,10 +255,16 @@ func (s *server) lookupInventory(ctx context.Context, provider string, sealed []
 		if err != nil {
 			return nil, err
 		}
-		if provider == "cloudflare" {
+		switch provider {
+		case "cloudflare":
 			return domainlookup.ListCloudflare(lookup, &s.domainLookup.client, secret.Token, includeRegistration)
+		case "alidns":
+			return domainlookup.ListAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret, includeRegistration)
+		case "dnspod":
+			return domainlookup.ListDNSPod(lookup, s.domainLookup.client.Transport, secret.SecretID, secret.SecretKey, includeRegistration)
+		default:
+			return nil, errors.New("unsupported DNS provider")
 		}
-		return domainlookup.ListAliyun(lookup, &s.domainLookup.client, secret.AccessKeyID, secret.AccessKeySecret, includeRegistration)
 	})
 }
 

@@ -74,9 +74,10 @@ func New(s *store.Store, adminKey string) (http.Handler, error) {
 	}
 	views, err := template.New("panel").Funcs(template.FuncMap{
 		"date": formatDate, "tr": translate, "result": translateResult,
-		"auditAction": func(action string) string { return auditActions[action] },
-		"auditDate":   func(at int64) string { return time.Unix(at, 0).In(panelTimeZone).Format("2006-01-02 15:04:05") },
-		"dictDomain":  func(page view, certificate domain) downloadView { return downloadView{page, certificate} },
+		"providerName": dnsProviderName,
+		"auditAction":  func(action string) string { return auditActions[action] },
+		"auditDate":    func(at int64) string { return time.Unix(at, 0).In(panelTimeZone).Format("2006-01-02 15:04:05") },
+		"dictDomain":   func(page view, certificate domain) downloadView { return downloadView{page, certificate} },
 		"dictIP": func(page view, action string, id int64, ip string) ipLookupView {
 			return ipLookupView{Page: page, Action: action, ID: id, IP: ip}
 		},

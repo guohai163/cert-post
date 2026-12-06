@@ -47,6 +47,8 @@ type DNSSecret struct {
 	Token           string `json:"token,omitempty"`
 	AccessKeyID     string `json:"access_key_id,omitempty"`
 	AccessKeySecret string `json:"access_key_secret,omitempty"`
+	SecretID        string `json:"secret_id,omitempty"`
+	SecretKey       string `json:"secret_key,omitempty"`
 }
 
 type Store struct {
@@ -95,7 +97,17 @@ func New(path string, master []byte) (*Store, error) {
 }
 
 func (s *Store) init() error {
-	tx, err := s.DB.BeginTx(context.Background(), nil)
+	ctx := context.Background()
+	conn, err := s.DB.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	// Rebuilding credentials requires foreign keys off on this connection before BEGIN.
+	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=OFF"); err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -149,7 +161,43 @@ func (s *Store) init() error {
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = migrateDNSProviders(tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "PRAGMA foreign_keys=ON")
+	return err
+}
+
+func migrateDNSProviders(tx *sql.Tx) error {
+	var definition string
+	if err := tx.QueryRow("SELECT sql FROM sqlite_schema WHERE name='credentials' AND type='table'").Scan(&definition); err != nil {
+		return err
+	}
+	if strings.Contains(definition, "'dnspod'") {
+		return nil
+	}
+	if _, err := tx.Exec(`CREATE TABLE credentials_new (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE,
+		provider TEXT NOT NULL CHECK(provider IN ('cloudflare','alidns','dnspod')), secret BLOB NOT NULL
+	);
+	INSERT INTO credentials_new(id,name,provider,secret) SELECT id,name,provider,secret FROM credentials;
+	DELETE FROM sqlite_sequence WHERE name='credentials_new';
+	UPDATE sqlite_sequence SET name='credentials_new' WHERE name='credentials';
+	DROP TABLE credentials;
+	ALTER TABLE credentials_new RENAME TO credentials;`); err != nil {
+		return err
+	}
+	var invalid bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check('domains'))").Scan(&invalid); err != nil {
+		return err
+	}
+	if invalid {
+		return errors.New("DNS 凭据迁移后存在无效的域名关联")
+	}
+	return nil
 }
 
 func (s *Store) Seal(value []byte) ([]byte, error) { return s.aead.Seal(nil, nil, value, nil), nil }

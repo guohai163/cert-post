@@ -92,6 +92,66 @@ func TestDomainDataUsesCredentialInventory(t *testing.T) {
 	}
 }
 
+func TestDNSPodCredentialAndInventory(t *testing.T) {
+	_, browser := setup(t)
+	const secretID = "dns-test-id"
+	const secretKey = "dns-test-key"
+	const inventoryPath = "/credentials/domains?id=1"
+	var registrarRequests atomic.Int32
+	browser.h.(*server).domainLookup.client.Transport = lookupTransport(func(request *http.Request) (*http.Response, error) {
+		if request.Method != http.MethodPost || !strings.HasPrefix(request.Header.Get("Authorization"), "TC3-HMAC-SHA256 Credential="+secretID+"/") {
+			return nil, errors.New("expected a signed Tencent Cloud request")
+		}
+		var page struct{ Offset int }
+		if err := json.NewDecoder(request.Body).Decode(&page); err != nil {
+			return nil, err
+		}
+		var body string
+		switch request.URL.Host + "/" + request.Header.Get("X-TC-Action") {
+		case "dnspod.tencentcloudapi.com/DescribeDomainList":
+			switch page.Offset {
+			case 0:
+				body = `{"Response":{"DomainCountInfo":{"DomainTotal":2},"DomainList":[{"Name":"example.com","EffectiveDNS":["ns.example.net"]}]}}`
+			case 1:
+				body = `{"Response":{"DomainCountInfo":{"DomainTotal":2},"DomainList":[{"Name":"example.net"}]}}`
+			}
+		case "domain.tencentcloudapi.com/DescribeDomainNameList":
+			registrarRequests.Add(1)
+			body = `{"Response":{"TotalCount":1,"DomainSet":[{"DomainName":"example.com","ExpirationDate":"2099-01-03 01:30:00"}]}}`
+		}
+		if body == "" {
+			return nil, errors.New("unexpected Tencent Cloud operation or page")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	browser.authenticate()
+	browser.post("/credentials/save", url.Values{"name": {"test"}, "provider": {"dnspod"}, "secret_id": {secretID}}, http.StatusBadRequest)
+	browser.post("/credentials/save", url.Values{"name": {"test"}, "provider": {"dnspod"}, "secret_id": {secretID}, "secret_key": {secretKey}}, http.StatusSeeOther)
+	browser.post("/credentials/save", url.Values{"id": {"1"}, "name": {"renamed"}, "provider": {"dnspod"}}, http.StatusSeeOther)
+	page := browser.request(http.MethodGet, "/credentials?edit=1&lang=en", nil, http.StatusOK)
+	if !strings.Contains(page, `value="dnspod" selected>Tencent Cloud DNSPod`) || strings.Contains(page, secretID) || strings.Contains(page, secretKey) {
+		t.Fatal("DNSPod edit page did not select the provider or revealed a saved key")
+	}
+	names := browser.request(http.MethodGet, inventoryPath+"&names=1", nil, http.StatusOK)
+	if !strings.Contains(names, `["example.com","example.net"]`) || registrarRequests.Load() != 0 {
+		t.Fatalf("unexpected DNSPod names or registrar requests: %s", names)
+	}
+	var inventory struct {
+		Domains []dnsDomainInfo `json:"domains"`
+	}
+	body := browser.request(http.MethodGet, inventoryPath, nil, http.StatusOK)
+	if err := json.Unmarshal([]byte(body), &inventory); err != nil {
+		t.Fatal(err)
+	}
+	want := []dnsDomainInfo{
+		{Name: "example.com", NameServers: []string{"ns.example.net"}, Registrar: "Tencent Cloud", Expiration: registrationExpiration{Date: "2099-01-03 01:30", Status: "normal"}},
+		{Name: "example.net", Expiration: registrationExpiration{Status: "unknown"}},
+	}
+	if !reflect.DeepEqual(inventory.Domains, want) {
+		t.Fatalf("DNSPod inventory = %+v, want %+v", inventory.Domains, want)
+	}
+}
+
 func TestCredentialDomainInventoryFailureDoesNotReturnEmptyList(t *testing.T) {
 	_, browser := setup(t)
 	const token = "denied-inventory-token"

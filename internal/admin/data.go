@@ -498,15 +498,18 @@ func (s *server) changeCredential(tx *sql.Tx, action string, id int64, f url.Val
 		return err
 	}
 	provider := f.Get("provider")
-	if provider != "cloudflare" && provider != "alidns" {
-		return formError("请选择支持的 DNS 服务商。")
-	}
 	secret := store.DNSSecret{}
-	if provider == "cloudflare" {
+	switch provider {
+	case "cloudflare":
 		secret.Token = strings.TrimSpace(f.Get("token"))
-	} else {
+	case "alidns":
 		secret.AccessKeyID = strings.TrimSpace(f.Get("access_key_id"))
 		secret.AccessKeySecret = strings.TrimSpace(f.Get("access_key_secret"))
+	case "dnspod":
+		secret.SecretID = strings.TrimSpace(f.Get("secret_id"))
+		secret.SecretKey = strings.TrimSpace(f.Get("secret_key"))
+	default:
+		return formError("请选择支持的 DNS 服务商。")
 	}
 	if id != 0 {
 		var old string
@@ -525,6 +528,9 @@ func (s *server) changeCredential(tx *sql.Tx, action string, id int64, f url.Val
 	}
 	if provider == "alidns" && (secret.AccessKeyID == "" || secret.AccessKeySecret == "") {
 		return formError("请同时填写 AccessKey ID 和 AccessKey Secret。")
+	}
+	if provider == "dnspod" && (secret.SecretID == "" || secret.SecretKey == "") {
+		return formError("请同时填写腾讯云 SecretId 和 SecretKey。")
 	}
 	raw, err := json.Marshal(secret)
 	if err != nil {

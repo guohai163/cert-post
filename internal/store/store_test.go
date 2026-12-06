@@ -4,9 +4,56 @@ import (
 	"bytes"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestMigrateDNSProviders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(strings.Replace(schema, ",'dnspod'", "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO credentials(id,name,provider,secret) VALUES
+		(3,'existing','alidns',x'0102'), (12,'deleted','cloudflare',x'00');
+		INSERT INTO domains(id,name,credential_id) VALUES(1,'example.org',3);
+		DELETE FROM credentials WHERE id=12;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for expected := int64(13); expected <= 14; expected++ {
+		s, err := New(path, bytes.Repeat([]byte{42}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.DB.Close()
+		var provider string
+		var secret []byte
+		if err := s.DB.QueryRow(`SELECT c.provider,c.secret FROM domains d JOIN credentials c ON d.credential_id=c.id WHERE d.id=1`).Scan(&provider, &secret); err != nil || provider != "alidns" || !bytes.Equal(secret, []byte{1, 2}) {
+			t.Fatalf("existing credential or domain association changed: %q %x %v", provider, secret, err)
+		}
+		var id int64
+		if err := s.DB.QueryRow(`INSERT INTO credentials(name,provider,secret) VALUES (?,'dnspod',x'03') RETURNING id`, t.Name()).Scan(&id); err != nil || id != expected {
+			t.Fatalf("insert DNSPod credential: id=%d, want %d, error=%v", id, expected, err)
+		}
+		if _, err := s.DB.Exec("DELETE FROM credentials WHERE id=3"); err == nil {
+			t.Fatal("foreign keys were disabled after migration")
+		}
+		if _, err := s.DB.Exec("DELETE FROM credentials WHERE id=?", id); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DB.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestMigrateClientActivity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "legacy.db")
