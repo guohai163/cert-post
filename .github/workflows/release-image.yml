@@ -1,0 +1,81 @@
+name: Publish Release image
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag of a published GitHub Release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: release-image-${{ github.event.release.tag_name || inputs.release_tag }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Resolve Release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
+            echo "The Release tag must be a valid container image tag." >&2
+            exit 1
+          fi
+
+          ref="$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+              jq -e '.draft == false and .published_at != null' > /dev/null
+            ref="refs/tags/$RELEASE_TAG"
+          fi
+
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf 'ref=%s\nimage=%s\nrelease_image=%s:%s\n' "$ref" "$image" "$image" "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.ref }}
+          persist-credentials: false
+      - name: Reuse the image built for the Release commit
+        id: existing
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.release.outputs.image }}
+          RELEASE_IMAGE: ${{ steps.release.outputs.release_image }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          source_image="$IMAGE:sha-$(git rev-parse HEAD)"
+          if docker buildx imagetools inspect "$source_image" > /dev/null; then
+            docker buildx imagetools create --prefer-index=false --tag "$RELEASE_IMAGE" "$source_image"
+            echo 'published=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v5
+        if: steps.existing.outputs.published != 'true'
+        with:
+          go-version-file: go.mod
+      - name: Test the Release commit
+        if: steps.existing.outputs.published != 'true'
+        run: make test
+      - name: Build and publish the Release image
+        if: steps.existing.outputs.published != 'true'
+        env:
+          RELEASE_IMAGE: ${{ steps.release.outputs.release_image }}
+        run: |
+          docker build --target server \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
+            --tag "$RELEASE_IMAGE" .
+          docker push "$RELEASE_IMAGE"

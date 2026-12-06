@@ -6,6 +6,8 @@
 
 GitHub Actions 会在发往 `main` 的拉取请求和推送上运行 `make test`。`main` 测试通过后，服务端镜像（Linux amd64）会发布到 GitHub Container Registry。使用 `docker pull ghcr.io/guohai163/cert-post:latest` 拉取最新镜像，也可指定 `sha-<完整提交哈希>` 标签部署对应版本。
 
+GitHub Release 发布后，服务端镜像会使用相同的版本标签。例如，`docker pull ghcr.io/guohai163/cert-post:v0.2.3` 会拉取 `v0.2.3` Release 对应的镜像。
+
 以下步骤使用仓库自带的 Compose 配置从源码构建。首次部署先获取源码并进入项目目录。
 
 ```sh
@@ -247,7 +249,9 @@ docker compose up -d
 
 ## Install the server
 
-GitHub Actions runs `make test` for pull requests and pushes to `main`. After the tests pass on `main`, CI publishes the Linux amd64 server image as `ghcr.io/guohai163/cert-post:latest` and `sha-<full-commit-hash>`. The following steps build from source using the Compose file included in the repository.
+GitHub Actions runs `make test` for pull requests and pushes to `main`. After the tests pass on `main`, CI publishes the Linux amd64 server image as `ghcr.io/guohai163/cert-post:latest` and `sha-<full-commit-hash>`. Publishing a GitHub Release also publishes a server image with the matching tag, such as `ghcr.io/guohai163/cert-post:v0.2.3`.
+
+The following steps build from source using the Compose file included in the repository.
 
 ```sh
 git clone https://github.com/guohai163/cert-post.git
